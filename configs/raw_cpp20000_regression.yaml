@@ -1,0 +1,24 @@
+# Raw C++ code -> AtCoder Rating (continuous regression), same 20k IDs as CodeBERT.
+# TF-IDF and SVD fitted on Train only. Shared transformed features for all 3 regressors.
+data_dir: ../scraping/AtCoderScraping/data
+seed: 42
+max_length: 256  # used only to identify the original C++ study dataset, not TF-IDF truncation
+expected_dataset_id: 62b32619173989663873be7fb1d89c287c14b9bacc7f341b410b9c2f169e82f4
+expected_counts: {train: 20000, valid: 800, test: 800}
+features:
+  max_features: 12000
+  min_df: 2
+  svd_components: 128
+ridge:
+  alpha: 10.0
+mlp:
+  hidden_layers: [128, 64]
+  epochs: 25
+  batch_size: 128
+  learning_rate: 0.001
+  alpha: 0.0001
+random_forest:
+  trees: 160
+  min_samples_leaf: 2
+  max_features: 1.0
+  n_jobs: -1

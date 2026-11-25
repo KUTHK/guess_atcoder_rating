@@ -1,0 +1,23 @@
+# C++-only supervised binary classification, reusing existing study_cpp datasets.
+# Target: Gray (Rating < 400) = 1; non-Gray (Rating >= 400) = 0.
+# Three train sizes, fixed validation/test samples; raw C++ versus Tree-sitter C++ AST nodes.
+data_dir: ../scraping/AtCoderScraping/data
+seed: 42
+max_length: 256
+expected_heldout: 800
+ast_max_nodes: 4096
+
+transformer:
+  pretrained:
+    bert: google-bert/bert-base-uncased
+    codebert: microsoft/codebert-base
+  epochs: 10
+  batch_size: 8
+  lr: 0.00002
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  dropout: 0.1
+  class_weights: balanced  # Only Train class counts; same weights in raw/AST for each n.
+  fp16: false
+  early_stopping: false
+  save_all_checkpoints: false  # Best Validation checkpoint only (~12 models; save disk).

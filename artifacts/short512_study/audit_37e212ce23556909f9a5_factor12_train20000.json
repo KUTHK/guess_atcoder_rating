@@ -1,0 +1,39 @@
+{
+  "filter": "all_four_raw_ast <=512 incl_special_tokens",
+  "manifest_sha256": "f80683cc4bec6ee723fad762b4187594ee7c2e86df259e1e3b93390d99b323ef",
+  "split_sha256": "3b179ae355e12ec3e92472658701eb9ba41d7c0f2bfd161c85a5954f31a4b95d",
+  "seed": 42,
+  "models": {
+    "bert": "google-bert/bert-base-uncased",
+    "codebert": "microsoft/codebert-base"
+  },
+  "accepted": {
+    "train": 20000,
+    "valid": 800,
+    "test": 800
+  },
+  "rejected": {
+    "train": {
+      "over512_bert_ast": 11115,
+      "not_cpp": 39110,
+      "ok": 20000,
+      "over512_codebert_raw": 4805,
+      "over512_bert_raw": 11908,
+      "over512_codebert_ast": 1
+    },
+    "valid": {
+      "over512_bert_ast": 501,
+      "not_cpp": 1590,
+      "ok": 800,
+      "over512_bert_raw": 534,
+      "over512_codebert_raw": 222
+    },
+    "test": {
+      "not_cpp": 1659,
+      "over512_bert_ast": 505,
+      "over512_bert_raw": 633,
+      "ok": 800,
+      "over512_codebert_raw": 200
+    }
+  }
+}

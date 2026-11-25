@@ -1,0 +1,20 @@
+{
+  "task": "supervised 8-color classification (not regression)",
+  "language": "C++",
+  "input": "raw source code",
+  "train": 20000,
+  "valid": 800,
+  "test": 800,
+  "dataset_id": "62b32619173989663873be7fb1d89c287c14b9bacc7f341b410b9c2f169e82f4",
+  "source": "/mnt/data/analysis_results(7).zip",
+  "classification_run": "20261117_200117_360050",
+  "raw_random_forest_run": "20261118_053850_096831",
+  "models": {
+    "bert": "outputs/color_classification/20261117_200117_360050/bert",
+    "codebert": "outputs/color_classification/20261117_200117_360050/codebert",
+    "random_forest": "outputs/color_raw_rf_cpp20000/20261118_053850_096831/test/random_forest",
+    "tfidf_logreg": "outputs/color_classification/20261117_200117_360050/tfidf_logreg"
+  },
+  "validation": "same dataset ID, same ordered 800 Test sample IDs and true colors, metrics recomputed from predictions",
+  "note": "All charts derived from saved results. No training or claim of statistical significance. For single-label multiclass, Micro-F1 equals Accuracy."
+}

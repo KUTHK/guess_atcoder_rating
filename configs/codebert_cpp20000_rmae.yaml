@@ -1,0 +1,21 @@
+# CodeBERT regression of continuous AtCoder Rating; C++20k, fixed 800/800 hold-outs.
+# Relative Mean Absolute Error (RMAE) is MAE / MAE(constant Train-median).
+# Training loss = batch MAE in Rating units / Train median-baseline MAE.
+# This is directly backpropagated, NOT MSE; equivalent to scaled MAE.
+data_dir: ../scraping/AtCoderScraping/data
+expected_dataset_id: 62b32619173989663873be7fb1d89c287c14b9bacc7f341b410b9c2f169e82f4
+expected_counts: {train: 20000, valid: 800, test: 800}
+seed: 42
+max_length: 256
+training:
+  objective: relative_mae_to_train_median_baseline
+  pretrained: microsoft/codebert-base
+  epochs: 10
+  early_stopping: false
+  device: auto
+  batch_size: 8
+  lr: 0.00002
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  dropout: 0.1
+  fp16: false

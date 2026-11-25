@@ -1,0 +1,60 @@
+# Paths are relative to project root (the parent of configs/).
+data_dir: ../scraping/AtCoderScraping/data
+artifacts_dir: artifacts
+outputs_dir: outputs
+rated_only: true
+full_submission_metadata: false  # Faster manifest: load per-submission language only when required
+contests: []                 # [] = all; e.g. [abc100, abc101]; CLI --contests overrides this
+# languages: [cpp]  # Optional global default; override under any experiment.
+# languages: []     # Default: all languages (AST experiments skip unsupported ones).
+
+split:
+  train: 0.8
+  valid: 0.1
+  seed: 42
+
+experiments:
+  - name: mean_baseline
+    model: mean
+    features: none
+    preprocessing: []
+
+  - name: linear_tfidf
+    model: linear
+    features: tfidf
+    preprocessing: []
+
+  - name: linear_ast
+    model: linear
+    features: ast_statistics
+    preprocessing: []
+
+  - name: random_forest_ast
+    model: random_forest
+    features: ast_statistics
+    preprocessing: []
+    languages: []           # AST-supported languages only; Perl etc. are skipped
+
+  - name: codebert_raw
+    model: codebert
+    features: code_tokens
+    preprocessing: []
+
+  - name: codebert_no_comments
+    model: codebert
+    features: code_tokens
+    preprocessing: [remove_comments]
+
+  - name: codebert_ast_tokens
+    model: codebert
+    features: ast_tokens
+    preprocessing: []
+
+# Per-experiment overrides are possible:
+#   training: {epochs: 5, batch_size: 4}
+
+# Language examples:
+#   languages: [cpp]       Only C++ for this experiment
+#   languages: [cpp, python] C++ and Python
+#   languages: []          All languages; AST-based experiments auto-skip unsupported languages
+# If omitted, inherit top-level `languages` (or use all if not set).

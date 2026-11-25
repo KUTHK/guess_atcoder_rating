@@ -1,0 +1,74 @@
+# 研究実験: abc050〜abc149 (100 contests) / language selection / training-size ablation
+# Existing 100-contest manifest & user split are DISCOVERED and NEVER recreated.
+data_dir: ../scraping/AtCoderScraping/data
+artifacts_dir: artifacts
+outputs_dir: outputs
+contest_first: 50
+contest_last: 149
+selection_seed: 42
+
+# Default C++ first; add --languages cpp python to run both (longer than 12 h).
+languages: [cpp]
+train_sizes: [6000, 12000, 20000]
+caps:
+  valid: 800
+  test: 800
+candidate_factor: 8
+candidate_factors:
+  cpp: 5     # C++ is common; avoid reading too many submission JSON files
+  python: 12  # Python requires a wider candidate pool
+
+# Token-length analysis without truncation; lengths >256/512 are reported.
+profile_caps:
+  train: 5000
+  valid: 400
+  test: 400
+
+# Forecast based on 2026-11-14 actual training: ~750 batches/165-170 seconds.
+seconds_per_batch: 0.23
+validation_seconds_per_epoch: 20
+time_safety_factor: 1.35
+classical_overhead_minutes: 5
+
+# All neural models use fixed epochs: EARLY STOPPING OFF.
+training:
+  bert:
+    pretrained: google-bert/bert-base-uncased
+    device: auto
+    batch_size: 8
+    max_length: 256
+    epochs: 10
+    lr: 0.00002
+    weight_decay: 0.01
+    save_optimizer: false
+  codebert:
+    pretrained: microsoft/codebert-base
+    device: auto
+    batch_size: 8
+    max_length: 256
+    epochs: 10
+    lr: 0.00002
+    weight_decay: 0.01
+    save_optimizer: false
+  ast_mlp:
+    epochs: 10
+    batch_size: 64
+  linear:
+    alpha: 10.0
+    max_features: 12000
+  random_forest:
+    trees: 120
+    min_samples_leaf: 2
+  mean: {}
+
+models:
+  - {name: mean, model: mean, features: none, preprocessing: []}
+  - {name: ast_ridge, model: linear, features: ast_statistics, preprocessing: []}
+  - {name: ast_random_forest, model: random_forest, features: ast_statistics, preprocessing: []}
+  - {name: ast_mlp, model: ast_mlp, features: ast_statistics, preprocessing: []}
+  - {name: bert_raw, model: bert, features: code_tokens, preprocessing: []}
+  - {name: codebert_raw, model: codebert, features: code_tokens, preprocessing: []}
+  # - {name: tfidf_ridge, model: linear, features: tfidf, preprocessing: []}
+  # 今回追加：ASTノード列入力
+  - {name: bert_ast_tokens, model: bert, features: ast_tokens, preprocessing: []}
+  - {name: codebert_ast_tokens, model: codebert, features: ast_tokens, preprocessing: []}

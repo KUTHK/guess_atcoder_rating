@@ -1,0 +1,13 @@
+# Compared on the same sample IDs used by the completed halfday experiment.
+reference_experiment: mixed_ast__codebert_raw
+# Relative to skill_pipeline root (not configs/)
+data_dir: ../scraping/AtCoderScraping/data
+seed: 42
+clusters: [4, 8, 12]
+max_features: 10000
+svd_components: 64
+batch_size: 8
+max_length: 256
+models:
+  bert: google-bert/bert-base-uncased
+  codebert: microsoft/codebert-base

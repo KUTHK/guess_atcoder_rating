@@ -1,0 +1,4 @@
+-r requirements-ast.txt
+torch>=2.3
+transformers>=4.45,<6
+tqdm>=4.66

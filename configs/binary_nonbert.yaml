@@ -1,0 +1,12 @@
+# Reuses existing C++ study_cpp_n6000/12000/20000 selections, no new splits.
+data_dir: ../scraping/AtCoderScraping/data
+seed: 42
+max_length: 256
+expected_heldout: 800
+ast_max_nodes: 10000
+tfidf:
+  max_features: 12000
+  min_df: 2
+logistic_max_iter: 1200
+trees: 150
+mlp_epochs: 25

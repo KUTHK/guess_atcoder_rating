@@ -1,0 +1,22 @@
+# Shared training conditions. Values in experiments.yaml under `training:` override these.
+seed: 42
+
+# CodeBERT only: each epoch saves checkpoints/epoch_XXX.pt.
+codebert:
+  pretrained: microsoft/codebert-base
+  device: auto            # auto / cpu / cuda
+  epochs: 3
+  batch_size: 8
+  lr: 0.00002
+  weight_decay: 0.01
+  max_length: 512
+  patience: 2
+  save_optimizer: false  # true also saves optimizer state (much larger files)
+
+linear:
+  alpha: 10.0
+  max_features: 20000
+
+random_forest:
+  trees: 200
+  min_samples_leaf: 2

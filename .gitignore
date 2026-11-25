@@ -1,0 +1,18 @@
+# Environment and Python build files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Training outputs and data sources
+/data/
+/outputs/
+*.pt
+*.pth
+*.safetensors
+/analysis_results.zip
+
+# Generated local logs
+*.log

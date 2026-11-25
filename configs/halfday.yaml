@@ -1,0 +1,69 @@
+# Mixed-language comparison over exactly 100 AtCoder contests.
+# Run: run_all_25ep.bat  or  python -m src.halfday --config configs/halfday.yaml
+# The same exact train/valid/test sample IDs are shared by ALL models.
+data_dir: ../scraping/AtCoderScraping/data   # Or an absolute path, e.g. 'D:/my-atcoder-data'
+required_contests: 100   # Refuse a stale 2-contest manifest
+artifacts_dir: artifacts
+outputs_dir: outputs
+selection_seed: 42
+
+budget:
+  hours: 12
+  reserve_minutes: 40
+  other_models_minutes: 90         # Time reserved for AST extraction / classical models
+  measured_seconds_per_batch: 0.486  # RTX 2070: 2608 batches / 21m07s
+  safety_factor: 1.6              # Slowdown allowance relative to observed CodeBERT speed
+  validation_seconds_per_epoch: 45
+  setup_seconds_per_transformer: 300
+
+schedule:
+  min_epochs: 10
+  target_epochs: 25
+  auto_select_epochs: true        # Select ONE common epoch count, before training starts
+  # No early stopping and no mid-training deadline checks.
+
+datasets:
+  mixed_ast:
+    languages: []                  # Mixed languages; AST parser must be available
+    require_ast: true             # Precisely the same samples for all models
+    caps: {train: 6000, valid: 800, test: 800}
+    candidate_factor: 8
+
+training:
+  bert:
+    pretrained: google-bert/bert-base-uncased
+    device: auto
+    batch_size: 8
+    max_length: 256
+    epochs: 25
+    lr: 0.00002
+    weight_decay: 0.01
+    save_optimizer: false
+  codebert:
+    pretrained: microsoft/codebert-base
+    device: auto
+    batch_size: 8
+    max_length: 256
+    epochs: 25
+    lr: 0.00002
+    weight_decay: 0.01
+    save_optimizer: false
+  linear:
+    alpha: 10.0
+    max_features: 12000
+  random_forest:
+    trees: 120
+    min_samples_leaf: 2
+  ast_mlp:
+    epochs: 25
+    batch_size: 64
+  mean: {}
+
+models:
+  - {name: mean, model: mean, features: none, preprocessing: []}
+  - {name: tfidf_ridge, model: linear, features: tfidf, preprocessing: []}
+  - {name: ast_ridge, model: linear, features: ast_statistics, preprocessing: []}
+  - {name: ast_random_forest, model: random_forest, features: ast_statistics, preprocessing: []}
+  - {name: ast_mlp, model: ast_mlp, features: ast_statistics, preprocessing: []}
+  - {name: bert_raw, model: bert, features: code_tokens, preprocessing: []}
+  - {name: codebert_raw, model: codebert, features: code_tokens, preprocessing: []}

@@ -1,0 +1,35 @@
+# Supervised classification of eight AtCoder rating colors, no KMeans or regression.
+# Same sample IDs as the selected halfday run; user-wise train/valid/test unchanged.
+reference_experiment: mixed_ast__codebert_raw
+# Relative to skill_pipeline root; change if your original data lives elsewhere.
+data_dir: ../scraping/AtCoderScraping/data
+seed: 42
+
+# Feature extractors for lightweight baselines
+ast: {}
+tfidf:
+  max_features: 10000
+  svd_components: 64
+
+# Fixed 25 epochs, no early stopping. Change batch_size to 4 if RTX2070 OOM.
+transformer:
+  batch_size: 8
+  max_length: 256
+  epochs: 10
+  lr: 0.00002
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  dropout: 0.1
+  class_weights: true
+  early_stopping: false
+  fp16: false
+
+training:
+  tfidf_logreg: {max_iter: 1000}
+  ast_logreg: {max_iter: 1000}
+  ast_random_forest: {trees: 150}
+  ast_mlp: {epochs: 10, batch_size: 64, early_stopping: false}
+  bert:
+    pretrained: google-bert/bert-base-uncased
+  codebert:
+    pretrained: microsoft/codebert-base

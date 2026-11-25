@@ -1,0 +1,52 @@
+# Paths are relative to project root (the parent of configs/).
+data_dir: data
+artifacts_dir: artifacts
+outputs_dir: outputs
+rated_only: true
+full_submission_metadata: false  # Faster manifest: load per-submission language only when required
+contests: []                 # [] = all; e.g. [abc100, abc101]; CLI --contests overrides this
+# languages: [cpp]  # Optional: same language subset across all experiments (extra JSON reads)
+
+split:
+  train: 0.8
+  valid: 0.1
+  seed: 42
+
+experiments:
+  - name: mean_baseline
+    model: mean
+    features: none
+    preprocessing: []
+
+  - name: linear_tfidf
+    model: linear
+    features: tfidf
+    preprocessing: []
+
+  - name: linear_ast
+    model: linear
+    features: ast_statistics
+    preprocessing: []
+
+  - name: random_forest_ast
+    model: random_forest
+    features: ast_statistics
+    preprocessing: []
+
+  - name: codebert_raw
+    model: codebert
+    features: code_tokens
+    preprocessing: []
+
+  - name: codebert_no_comments
+    model: codebert
+    features: code_tokens
+    preprocessing: [remove_comments]
+
+  - name: codebert_ast_tokens
+    model: codebert
+    features: ast_tokens
+    preprocessing: []
+
+# Per-experiment overrides are possible:
+#   training: {epochs: 5, batch_size: 4}
