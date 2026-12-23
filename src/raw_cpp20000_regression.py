@@ -10,7 +10,6 @@ Usage (project root):
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +17,8 @@ import time
 import warnings
 
 import joblib
+from src.common.studies import study_dir, study_path, study_run
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -30,7 +31,6 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import Ridge
 from sklearn.neural_network import MLPRegressor
-from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 SPLITS = ("train", "valid", "test")
@@ -206,7 +206,6 @@ def _predict_rating(model, xs, ymean, ystd):
 
 def fit_one(method, xs, ys, cfg, destination):
     """Fit and tune using Train/Validation only; NEVER peek at Test while fitting."""
-    destination.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     target_mean = float(ys["train"].mean())
     target_std = float(ys["train"].std())
@@ -347,14 +346,12 @@ def run(config="configs/raw_cpp20000_regression.yaml", *, methods=METHODS, run_d
     if check_only:
         print("CHECK ONLY: no model training or result writing", flush=True)
         return None
-    out = (Path(output_dir).expanduser().resolve() if output_dir else
-           project / "outputs" / "raw_cpp20000_regression" /
-           datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    out = study_dir(project, "raw_cpp20000_regression", output_dir)
     metadata = {"experiment": "raw C++20k, TF-IDF+SVD, Rating regression",
                 "reference": info, "config": cfg,
                 "models_supported": list(METHODS)}
     prev = out / "run_info.json"
-    if out.exists() and any(out.iterdir()):
+    if output_dir and out.exists() and any(out.iterdir()):
         if not prev.is_file() or json.loads(prev.read_text(encoding="utf-8")) != metadata:
             raise ValueError("Existing output data/config differ; specify new --output-dir")
     out.mkdir(parents=True, exist_ok=True)
@@ -391,7 +388,7 @@ def run(config="configs/raw_cpp20000_regression.yaml", *, methods=METHODS, run_d
         joblib.dump(feature_pipeline, pipeline_file)
     cfg["_dataset_id"] = info["dataset_id"]
     for method in requested:
-        dest = out / method
+        dest = study_path(out, method)
         if (dest / "metrics.json").is_file() and (dest / "predictions.csv").is_file():
             row = json.loads((dest / "metrics.json").read_text(encoding="utf-8"))
             print(f"REUSE {method}: Test MAE={row['test_mae']:.2f}", flush=True)
@@ -399,8 +396,12 @@ def run(config="configs/raw_cpp20000_regression.yaml", *, methods=METHODS, run_d
             if dest.exists():
                 raise FileExistsError(f"Partial previous model output: {dest}; inspect it or use a new run folder")
             print(f"FIT {method} (train={len(labels['train'])})", flush=True)
-            model, test_preds, row = fit_one(method, xs, labels, cfg, dest)
-            _write_prediction_files(dest, records["test"], labels["test"], test_preds, row)
+            with study_run(out, method, groups=records, dataset_id=info["dataset_id"],
+                           label=f"study_cpp_n{len(labels['train'])}", task="regression",
+                           representation="tfidf_svd", model=method, seed=cfg.get("seed", 42),
+                           cfg=cfg.get(method, {}), extra={"features": cfg.get("features", {})}) as dest:
+                model, test_preds, row = fit_one(method, xs, labels, cfg, dest)
+                _write_prediction_files(dest, records["test"], labels["test"], test_preds, row)
             print(f"DONE {method}: Test MAE={row['test_mae']:.2f}, "
                   f"RMSE={row['test_rmse']:.2f}", flush=True)
         current = [r for r in current if r.get("model") != method] + [

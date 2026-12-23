@@ -10,13 +10,14 @@ regression script but does not mutate its global TRAIN_SIZE or config.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import time
 
 import joblib
+from src.common.studies import study_dir, study_path, study_run
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -179,11 +180,9 @@ def run(config='configs/raw_cpp_sizes_regression.yaml', *, methods=METHODS,
         print('CHECK ONLY: no feature fitting, model training or output creation.', flush=True)
         return None
 
-    out = (Path(output_dir).expanduser().resolve() if output_dir else
-           project / 'outputs' / 'raw_cpp_sizes_regression' /
-           datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+    out = study_dir(project, "raw_cpp_sizes_regression", output_dir)
     run_info = out / 'run_info.json'
-    if out.exists() and any(out.iterdir()):
+    if output_dir and out.exists() and any(out.iterdir()):
         if not run_info.is_file() or json.loads(run_info.read_text(encoding='utf-8')) != lineage:
             raise ValueError('Existing --output-dir uses different study data or settings; choose new folder')
     out.mkdir(parents=True, exist_ok=True)
@@ -218,8 +217,9 @@ def run(config='configs/raw_cpp_sizes_regression.yaml', *, methods=METHODS,
             completed.append(base_row)
 
         # Feature extraction is independent for each Train size; cache in size folder.
-        todo = [m for m in requested if not ((dirname / m / 'metrics.json').is_file() and
-                                               (dirname / m / 'predictions.csv').is_file())]
+        paths = {m: study_path(out, f"n{n}/{m}") for m in requested}
+        todo = [m for m, path in paths.items() if not ((path / "metrics.json").is_file() and
+                                                       (path / "predictions.csv").is_file())]
         if todo:
             feature_dir = dirname / '_features'
             pipeline_path = feature_dir / 'feature_pipeline.joblib'
@@ -240,20 +240,24 @@ def run(config='configs/raw_cpp_sizes_regression.yaml', *, methods=METHODS,
                 joblib.dump(pipeline, pipeline_path)
             fit_cfg = {**cfg, '_dataset_id': lineage['references'][str(n)]['dataset_id']}
             for method in todo:
-                path = dirname / method
+                path = paths[method]
                 if path.exists():
                     raise FileExistsError(f'Partial model output: {path}. Use fresh output dir or inspect failure.')
                 print(f'n={n}: TRAIN {method}', flush=True)
                 start = time.monotonic()
-                _, predictions, result = base.fit_one(method, xs, labels, fit_cfg, path)
-                base._write_prediction_files(path, groups['test'], labels['test'], predictions, result)
-                result['elapsed_wall_seconds'] = round(time.monotonic() - start, 2)
-                # Keep original metrics.json synced with the additional metadata.
-                (path / 'metrics.json').write_text(json.dumps(result, ensure_ascii=False, indent=2,
-                                                           allow_nan=False), encoding='utf-8')
+                with study_run(out, f"n{n}/{method}", groups=groups, dataset_id=fit_cfg["_dataset_id"],
+                               label=f"study_cpp_n{n}", task="regression", representation="tfidf_svd",
+                               model=method, seed=cfg.get("seed", 42), cfg=cfg.get(method, {}),
+                               extra={"features": cfg.get("features", {})}) as path:
+                    _, predictions, result = base.fit_one(method, xs, labels, fit_cfg, path)
+                    base._write_prediction_files(path, groups['test'], labels['test'], predictions, result)
+                    result['elapsed_wall_seconds'] = round(time.monotonic() - start, 2)
+                    # Keep original metrics.json synced with the additional metadata.
+                    (path / 'metrics.json').write_text(json.dumps(result, ensure_ascii=False, indent=2,
+                                                               allow_nan=False), encoding='utf-8')
                 print(f'n={n}: DONE {method} -> Test MAE={result["test_mae"]:.2f}', flush=True)
         for method in requested:
-            path = dirname / method / 'metrics.json'
+            path = study_path(out, f"n{n}/{method}") / "metrics.json"
             if path.is_file():
                 item = json.loads(path.read_text(encoding='utf-8'))
                 completed = [r for r in completed if not (r['model'] == method and

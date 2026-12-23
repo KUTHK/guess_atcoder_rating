@@ -9,27 +9,23 @@ Different language datasets may have different samples and sample counts.
 """
 import argparse
 import csv
-from datetime import datetime, timezone
 import hashlib
 import heapq
-import importlib
 import json
 import math
 from pathlib import Path
-import random
 import time
 
-import numpy as np
 import yaml
 
 from src.common.ast import language_name, parser_for
 from src.common.data_location import resolve_data_dir
 from src.common.dataset import Sample
 from src.common.manifest import contests
-from src.common.metrics import save_results
-from src.common.sample_filter import language_id, parser_failure_reason, sample_fingerprints
+from src.common.run_layout import comparison_dir, objective
+from src.common.sample_filter import dataset_hash, language_id, parser_failure_reason, sample_fingerprints
 from src.common.splits import load as load_split
-from src.run import digest, latest, unique
+from src.run import digest, latest, train_regression
 
 SPLITS = ("train", "valid", "test")
 TRANSFORMERS = {"bert", "codebert"}
@@ -222,66 +218,38 @@ def choose_epochs(prepared, cfg, experiments=None):
                      "or increase budget.hours; no training has been started.")
 
 
+def study_settings(exp, settings):
+    """Canonicalize fixed-epoch settings both for training and for reuse."""
+    trial = {**exp, **exp.get("training", {}), **settings}
+    for key in ("training", "_stop_by_monotonic", "patience"):
+        trial.pop(key, None)
+    trial["seed"] = int(trial.get("seed", 42))
+    trial["early_stopping"] = False
+    trial["loss"] = objective(trial, exp["model"])
+    return trial
+
+
 def run_one(*, output, dataset_name, groups, selection_file, manifest_path, split_path,
             dataset_id, exp, settings, contests_used, split_seed, caps):
     """A run has the same outputs as src.run train/compare/plot."""
-    model_name = exp["model"]
-    now = datetime.now(timezone.utc)
-    run_id = now.strftime("%Y%m%d_%H%M%S_%f")
-    run_name = f"{dataset_name}__{exp['name']}"
-    result_dir = output / run_name / run_id
-    result_dir.mkdir(parents=True, exist_ok=False)
-    trial = {**settings, **exp, **exp.get("training", {})}
-    trial["seed"] = int(trial.get("seed", 42))
-    trial.pop("_stop_by_monotonic", None)
-    trial.pop("patience", None)
-    trial["early_stopping"] = False
-    random.seed(trial["seed"])
-    np.random.seed(trial["seed"])
-    selected = sample_fingerprints(groups)
+    trial = study_settings(exp, settings)
     info = {
-        "status": "running", "experiment": run_name, "run_id": run_id,
+        "experiment": f"{dataset_name}__{exp['name']}",
         "dataset_name": dataset_name, "dataset_id": dataset_id,
-        "model": model_name, "contests": contests_used, "contest_count": len(contests_used),
-        "caps": caps, "split_seed": split_seed,
-        "model_pretrained": trial.get("pretrained"), "manifest": str(manifest_path.resolve()),
-        "manifest_sha256": digest(manifest_path),
+        "contests": contests_used, "contest_count": len(contests_used),
+        "caps": caps, "split_seed": split_seed, "model_pretrained": trial.get("pretrained"),
+        "manifest": str(manifest_path.resolve()), "manifest_sha256": digest(manifest_path),
         "split_file": str(split_path.resolve()), "split_sha256": digest(split_path),
         "sample_ids_file": str(selection_file.resolve()),
-        "sample_fingerprints": selected,
-        "samples": {split: len(groups[split]) for split in SPLITS},
-        "training_seed": trial["seed"],
-        "training_config": trial,
-        "started_utc": now.isoformat(timespec="seconds")
+        "sample_fingerprints": sample_fingerprints(groups),
     }
-    snapshot = {"experiment": exp, "training": trial, "dataset": dataset_name,
-                "selection_file": str(selection_file.resolve())}
-    (result_dir / "config_snapshot.yaml").write_text(
-        yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    info_file = result_dir / "run_info.json"
-    info_file.write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
-    start = time.monotonic()
-    print(f"RUN {run_name} -> {result_dir}", flush=True)
-    try:
-        module = importlib.import_module(f"src.models.{model_name}.train")
-        preds, valid_metrics = module.fit_predict(
-            groups["train"], groups["valid"], groups["test"], trial, result_dir)
-        report = save_results(result_dir, groups["test"], preds, valid_metrics, trial)
-        info.update(status="completed", test_metrics=report["test"])
-        print(f"DONE {run_name}: MAE={report['test']['mae']:.2f}", flush=True)
-    except Exception as exc:
-        info.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        raise
-    finally:
-        info.update(finished_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    elapsed_seconds=round(time.monotonic() - start, 1))
-        info_file.write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
-    return result_dir
+    snapshot = {"dataset": dataset_name, "selection_file": str(selection_file.resolve())}
+    return train_regression(output, groups, exp, trial, info, snapshot)
 
 
 def write_summary(file, runs):
     file = Path(file)
-    columns = ("dataset", "experiment", "dataset_id", "train", "valid", "test", "mae",
+    columns = ("dataset", "experiment", "dataset_id", "loss", "train", "valid", "test", "mae",
                "rmse", "spearman", "color_accuracy", "elapsed_seconds", "run_dir")
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("w", newline="", encoding="utf-8") as f:
@@ -293,7 +261,7 @@ def write_summary(file, runs):
                 continue
             scores = info["test_metrics"]
             writer.writerow({"dataset": info["dataset_name"],
-                             "experiment": info["experiment"],
+                             "experiment": info["experiment"], "loss": info.get("loss", ""),
                              "dataset_id": info["dataset_id"],
                              "train": info["samples"]["train"],
                              "valid": info["samples"]["valid"],
@@ -378,9 +346,7 @@ def main(argv=None):
                         "Set data_dir to the directory containing the original .txt/.json files."
                     )
         ids = sample_fingerprints(groups)
-        dataset_id = hashlib.sha256(json.dumps({
-            "manifest": manifest_digest, "split": digest(split_path),
-            "samples": ids}, sort_keys=True).encode()).hexdigest()
+        dataset_id = dataset_hash(manifest_digest, digest(split_path), ids)
         # Persist the exact sample IDs during dry-run as well; all models will
         # reuse this one selection without touching the manifest.
         selection_file = artifacts / "halfday" / f"{dataset_name}_{dataset_id[:16]}.json"
@@ -400,11 +366,11 @@ def main(argv=None):
     print(f"PLAN: conservative total {estimated/3600:.2f} h "
           f"(target {hours/3600:.1f} h, not a guarantee)", flush=True)
 
-    summary_path = unique(output / "halfday_comparison.csv")
     if args.dry_run:
         print("DRY RUN: training is not started.")
         return []
 
+    summary_path = comparison_dir(output, "halfday") / "comparison.csv"
     runs, failures = [], []
     start = time.monotonic()
     for dataset_name, groups, rejected, counts, ds_spec, dataset_id in prepared:

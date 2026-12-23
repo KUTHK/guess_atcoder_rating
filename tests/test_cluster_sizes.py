@@ -132,3 +132,21 @@ def test_strict_size_and_user_disjoint(tmp_path, monkeypatch):
     ids['test'].append(ids['train'][2])
     with pytest.raises(ValueError, match='Sample ID leakage'):
         sz._validate_selection(ids, 24)
+
+
+def test_new_reference_ignores_base_and_wrong_token_length(tmp_path):
+    from src.common.run_layout import make_run_dir, write_metadata
+    setup_study(tmp_path)
+    info_path = tmp_path / "outputs/study_cpp_n18_L256__codebert_raw/done/run_info.json"
+    ref = json.loads(info_path.read_text())
+    for suffix, length in [("L256", 256), ("L512", 512), ("base", None)]:
+        run, info = make_run_dir(tmp_path / "outputs", dataset_id="1" * 64,
+                                 label=f"study_cpp_n18_{suffix}", experiment={"model": "codebert"}, cfg={})
+        info.update(status="completed", experiment=f"study_cpp_n18_{suffix}__codebert_raw",
+                    training_config={"max_length": length} if length else {},
+                    manifest=ref["manifest"], sample_ids_file=ref["sample_ids_file"])
+        write_metadata(run, info)
+        if length == 256:
+            expected = run
+    info_path.unlink()
+    assert sz.load_reference(tmp_path, 18, 256)["run_dir"] == str(expected)

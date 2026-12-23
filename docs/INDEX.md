@@ -2,6 +2,8 @@
 
 以下は元リポジトリの `README_*.md` を移動したものです。**本文中の古いルート直下のバッチ名・図表パスは当時の記録です。** 最新の実行コマンドはルートの README を優先してください。
 
+[現行の出力規則と損失関数](EXPERIMENT_LAYOUT.md)
+
 ## 実験・機能別ドキュメント
 
 - [README_8COLOR_FOUR_MODELS](experiments/README_8COLOR_FOUR_MODELS.md)

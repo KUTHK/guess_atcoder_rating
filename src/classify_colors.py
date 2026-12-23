@@ -8,7 +8,6 @@ Run: python -m src.classify_colors --models all
 """
 import argparse
 import csv
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -16,17 +15,18 @@ import random
 import time
 
 import joblib
+from src.common.studies import study_dir, study_run
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import yaml
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score,
-                             precision_recall_fscore_support, classification_report,
+                             classification_report,
                              recall_score)
 from sklearn.neural_network import MLPClassifier
 
@@ -229,66 +229,13 @@ def latest_prepared_reference(project):
     a 100-contest selection when latest manifest was switched to 50 contests.
     The raw source .txt files are not reopened to calculate this fingerprint.
     """
-    artifacts = project / "artifacts"
-    def pointer(kind):
-        file = artifacts / f"latest_{kind}.txt"
-        if not file.is_file():
-            raise FileNotFoundError(f"Missing {file}; run the halfday preview first")
-        raw = Path(file.read_text(encoding="utf-8").strip())
-        resolved = (raw if raw.is_absolute() else artifacts / raw).resolve()
-        if not resolved.is_file():
-            raise FileNotFoundError(f"Pointer {file} refers to missing file: {resolved}")
-        return resolved
+    from src.prepared import selections
 
-    manifest = pointer("manifest")
-    split_file = pointer("split")
-    manifest_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    split_hash = hashlib.sha256(split_file.read_bytes()).hexdigest()
-    split = json.loads(split_file.read_text(encoding="utf-8"))
-    if split.get("manifest_sha256") != manifest_hash:
-        raise ValueError("Latest manifest and split do not match; fix artifacts/latest_*.txt")
-
-    # One scan, no submission .txt or .json reads.
-    lookup = {}
-    with manifest.open(encoding="utf-8-sig") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            obj = json.loads(line)
-            if "c" not in obj:
-                continue
-            for user, detail in obj["u"].items():
-                rating, entries = detail
-                for sub in entries:
-                    sid = str(sub[0] if isinstance(sub, (list, tuple)) else sub)
-                    lookup[f"{obj['c']}/{user}/{sid}"] = rating
-    candidates = sorted((artifacts / "halfday").glob("mixed_ast_*.json"),
-                        key=lambda path: path.stat().st_mtime, reverse=True)
-    for selection in candidates:
-        ids = json.loads(selection.read_text(encoding="utf-8"))
-        if not all(isinstance(ids.get(split), list) and ids[split] for split in SPLITS):
-            continue
-        if any(sid not in lookup for split in SPLITS for sid in ids[split]):
-            continue
-        fingerprints = {}
-        for split in SPLITS:
-            h = hashlib.sha256()
-            for sid in sorted(ids[split]):
-                h.update(json.dumps([sid, lookup[sid]], ensure_ascii=False,
-                                    separators=(",", ":")).encode("utf-8"))
-                h.update(b"\n")
-            fingerprints[split] = h.hexdigest()
-        dataset_id = hashlib.sha256(json.dumps({
-            "manifest": manifest_hash, "split": split_hash,
-            "samples": fingerprints}, sort_keys=True).encode("utf-8")).hexdigest()
-        if selection.name == f"mixed_ast_{dataset_id[:16]}.json":
-            info = {"status": "prepared", "dataset_id": dataset_id,
-                    "manifest": str(manifest), "sample_ids_file": str(selection),
-                    "split_file": str(split_file)}
-            return manifest, selection, info, None
-    raise FileNotFoundError("No fixed mixed_ast selection matches the current manifest/split. "
-                            "Run .\\preview_25ep_50contests.bat, then try again; "
-                            "or specify --run-dir to reuse a completed run.")
+    matches = list(selections(project / "artifacts", ("halfday/mixed_ast_*.json",)))
+    if not matches:
+        raise FileNotFoundError("No verified mixed_ast selection. Run python -m src halfday --dry-run.")
+    chosen = max(matches, key=lambda r: r["selection"].stat().st_mtime)
+    return chosen["manifest"], chosen["selection"], chosen["run_info"], None
 
 
 def load_reference(project, cfg, args):
@@ -321,14 +268,19 @@ def train_suite(groups, output, cfg, selected_models, seed, metadata):
     summary = []
     cache = {}
     for model in selected_models:
-        dest = output / model
-        dest.mkdir(parents=True, exist_ok=False)
+        transformer = model in ("bert", "codebert")
+        representation = ("raw" if transformer else "none" if model == "majority" else
+                          "ast_statistics" if model.startswith("ast_") else "tfidf")
+        config = {**(cfg.get("transformer", {}) if transformer else {}),
+                  **cfg.get("training", {}).get(model, {})}
         start = time.monotonic()
         print(f"TRAIN supervised 8-color model: {model}", flush=True)
-        try:
+        with study_run(output, model, groups=groups, dataset_id=metadata.get("dataset_id"),
+                       label=metadata.get("dataset_name"), task="classification_8color",
+                       representation=representation, model=model, cfg=config, seed=seed,
+                       extra={"ast": cfg.get("ast"), "tfidf": cfg.get("tfidf")}) as dest:
             if model in ("bert", "codebert"):
                 from src.models.color_classification.transformer import train_transformer
-                config = {**cfg.get("transformer", {}), **cfg.get("training", {}).get(model, {})}
                 helpers = {"score": scores, "plot_history": plot_history,
                            "save_history": save_history, "save_model_info": save_model_info}
                 pred = train_transformer(model, groups, dest, config, seed, helpers)
@@ -352,7 +304,7 @@ def train_suite(groups, output, cfg, selected_models, seed, metadata):
                     pred = learn_sklearn(model, xs, ys,
                                          cfg.get("training", {}).get(model, {}), seed, dest)
             result = scores(ys["test"], pred)
-            cm = draw_confusion(dest, ys["test"], pred, f"{model} — supervised 8-color test")
+            draw_confusion(dest, ys["test"], pred, f"{model} — supervised 8-color test")
             pd.DataFrame([{
                 "sample_id": row["sample_id"], "user_id": row["user_id"],
                 "contest_id": row["contest_id"], "language": row["language"],
@@ -377,9 +329,6 @@ def train_suite(groups, output, cfg, selected_models, seed, metadata):
                                          encoding="utf-8-sig")
             print(f"DONE {model}: accuracy={result['accuracy']:.3f}, "
                   f"macro-F1={result['macro_f1']:.3f}", flush=True)
-        except Exception as error:
-            (dest / "ERROR.txt").write_text(f"{type(error).__name__}: {error}", encoding="utf-8")
-            raise
     return summary
 
 
@@ -423,9 +372,9 @@ def main(argv=None):
     seed = int(cfg.get("seed", 42))
     random.seed(seed)
     np.random.seed(seed)
-    output = root / "outputs" / "color_classification" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    output.mkdir(parents=True, exist_ok=False)
+    output = study_dir(root, "color_classification")
     metadata = {
+        "dataset_name": info.get("dataset_name") or ("mixed_ast" if args.latest_prepared else None),
         "type": "supervised_eight_class_classification", "dataset_id": info.get("dataset_id"),
         "reference": str(reference) if reference else None, "manifest": str(manifest),
         "selection": str(selection), "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),

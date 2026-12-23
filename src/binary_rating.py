@@ -3,18 +3,19 @@
 Compare BERT/CodeBERT on raw source and C++ AST node-type sequences using the
 existing immutable 6k/12k/20k study sample IDs and identical held-out splits.
 
-Train directly with a 2-logit CrossEntropy classifier; NEVER discretize a
+Train directly with a 2-logit classifier; NEVER discretize a
 regression model's predictions and NEVER use K-means cluster labels.
 """
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import re
 import time
+
+from src.common.studies import study_dir, study_path, study_run
 
 import matplotlib
 matplotlib.use("Agg")
@@ -27,6 +28,7 @@ from sklearn.metrics import (accuracy_score, average_precision_score,
                              precision_recall_curve, precision_recall_fscore_support,
                              roc_auc_score, roc_curve)
 
+from src.common.run_layout import objective
 from src.cluster_sizes import SIZES, SPLITS, check_paired, load_reference
 from src.cluster import code_dir, fetch_records
 from src.models.binary_rating.ast_sequence import cpp_parser, to_ast_text
@@ -204,6 +206,7 @@ def plot_comparison(df, root):
 
 
 def _validate_config(cfg):
+    objective(cfg.get("transformer", {}), "bert", "classification_binary")
     if int(cfg.get("max_length", 256)) not in (256, 512):
         raise ValueError("Please use max_length 256 or 512 for comparative experiments")
     if int(cfg.get("seed", 42)) < 0:
@@ -232,6 +235,7 @@ def validate_continuation(source_root, metadata, models, *, choice, extra_epochs
     # hyperparameters must match the source (except checkpoint retention policy).
     for cfg in (old_cfg, now_cfg):
         transformer = cfg.get("transformer", {})
+        transformer["loss"] = objective(transformer, "bert", "classification_binary")
         transformer.pop("epochs", None)
         transformer.pop("save_all_checkpoints", None)
     if old_cfg != now_cfg:
@@ -243,7 +247,7 @@ def validate_continuation(source_root, metadata, models, *, choice, extra_epochs
             "bert": "google-bert/bert-base-uncased", "codebert": "microsoft/codebert-base"
         }[base]
         for n in SIZES:
-            source = source_root / f"n{n}" / model
+            source = study_path(source_root, f"n{n}/{model}")
             info_file = source / "model_info.json"
             if not info_file.is_file() or not (source / "metrics.json").is_file():
                 raise FileNotFoundError(f"Completed original model not found: {source}")
@@ -340,9 +344,8 @@ def run(*, config, models=MODELS, output_dir=None, run_dirs=None,
     invalid = set(requested) - set(MODELS)
     if invalid or not requested:
         raise ValueError(f"Unsupported model(s): {sorted(invalid)}")
-    output = Path(output_dir).expanduser().resolve() if output_dir else (
-        project / "outputs" / "binary_rating" / datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
-    if output.exists() and any(output.iterdir()) and not (output / "run_info.json").is_file():
+    output = study_dir(project, "binary_rating", output_dir)
+    if output_dir and output.exists() and any(output.iterdir()) and not (output / "run_info.json").is_file():
         raise FileExistsError(f"Nonempty unrecognized output directory: {output}")
     metadata = {
         "task": "supervised binary classification Gray Rating <400 vs Rating >=400",
@@ -394,19 +397,21 @@ def run(*, config, models=MODELS, output_dir=None, run_dirs=None,
     seed = int(cfg.get("seed", 42))
     # Majority-class baseline is computed from Train only, never uses Test to fit.
     for n in SIZES:
-        baseline_dest = output / f"n{n}" / "majority"
+        baseline_dest = study_path(output, f"n{n}/majority")
         if (baseline_dest / "metrics.json").is_file():
             result = json.loads((baseline_dest / "metrics.json").read_text(encoding="utf-8"))
         else:
             if baseline_dest.exists():
                 raise FileExistsError(f"Incomplete baseline folder: {baseline_dest}")
-            baseline_dest.mkdir(parents=True, exist_ok=False)
-            count = int(binary_labels(by_n[n]["train"]).sum())
-            # Constant prior probability; classification threshold .5 yields majority class.
-            prior = count / len(by_n[n]["train"])
-            probs = np.full(len(by_n[n]["test"]), prior, dtype=float)
-            result = save_prediction_results(baseline_dest, by_n[n]["test"], probs,
-                                             "majority", n, refs[n]["dataset_id"])
+            with study_run(output, f"n{n}/majority", groups=by_n[n], dataset_id=refs[n]["dataset_id"],
+                           label=f"study_cpp_n{n}", task="classification_binary", representation="none",
+                           model="majority", cfg={}, seed=seed) as baseline_dest:
+                count = int(binary_labels(by_n[n]["train"]).sum())
+                # Constant prior probability; classification threshold .5 yields majority class.
+                prior = count / len(by_n[n]["train"])
+                probs = np.full(len(by_n[n]["test"]), prior, dtype=float)
+                result = save_prediction_results(baseline_dest, by_n[n]["test"], probs,
+                                                 "majority", n, refs[n]["dataset_id"])
         all_results = [r for r in all_results if not (
             r["model"] == "majority" and int(r["train_size"]) == n)]
         all_results.append(result)
@@ -415,7 +420,7 @@ def run(*, config, models=MODELS, output_dir=None, run_dirs=None,
     for name in requested:
         input_type = name.split("_")[1]
         for n in SIZES:
-            dest = output / f"n{n}" / name
+            dest = study_path(output, f"n{n}/{name}")
             if (dest / "metrics.json").is_file() and (dest / "predictions.csv").is_file():
                 print(f"REUSE n={n}/{name}")
                 result = json.loads((dest / "metrics.json").read_text(encoding="utf-8"))
@@ -423,19 +428,23 @@ def run(*, config, models=MODELS, output_dir=None, run_dirs=None,
                 if dest.exists():
                     raise FileExistsError(f"Incomplete output {dest}; do not overwrite partial results. "
                                           "Create a new run folder to retry.")
-                dest.mkdir(parents=True, exist_ok=False)
                 started = time.monotonic()
                 print(f"TRAIN n={n}/{name}: {n} C++ submissions, input={input_type}", flush=True)
-                try:
+                transformer_cfg = {**cfg.get("transformer", {}), "max_length": max_length}
+                extra_kwargs = {}
+                if continuation is not None:
+                    source = continuation[(n, name)]
+                    transformer_cfg["epochs"] = additional_epochs
+                    extra_kwargs = {"initial_checkpoint": source["source_checkpoint"],
+                                    "continuation_info": {k: str(v) if isinstance(v, Path) else v
+                                                          for k, v in source.items()}}
+                with study_run(output, f"n{n}/{name}", groups=by_n[n], dataset_id=refs[n]["dataset_id"],
+                               label=f"study_cpp_n{n}", task="classification_binary",
+                               representation="ast_tokens" if input_type == "ast" else "raw",
+                               model=name.split("_")[0], cfg=transformer_cfg, seed=seed,
+                               extra={"ast_max_nodes": cfg.get("ast_max_nodes", 4096),
+                                      "continuation": metadata.get("continuation")}) as dest:
                     from src.models.binary_rating.transformer import train_binary_transformer
-                    transformer_cfg = {**cfg.get("transformer", {}), "max_length": max_length}
-                    extra_kwargs = {}
-                    if continuation is not None:
-                        source = continuation[(n, name)]
-                        transformer_cfg["epochs"] = additional_epochs
-                        extra_kwargs = {"initial_checkpoint": source["source_checkpoint"],
-                                        "continuation_info": {k: str(v) if isinstance(v, Path) else v
-                                                              for k, v in source.items()}}
                     predicted_probability = train_binary_transformer(
                         name, by_n[n], text_map[input_type], dest, transformer_cfg, seed,
                         draw_training, **extra_kwargs)
@@ -445,9 +454,6 @@ def run(*, config, models=MODELS, output_dir=None, run_dirs=None,
                     (dest / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
                     print(f"DONE n={n}/{name}: acc={result['accuracy']:.3f} "
                           f"gray F1={result['gray_f1']:.3f} macro F1={result['macro_f1']:.3f}", flush=True)
-                except Exception as exc:
-                    (dest / "ERROR.txt").write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8")
-                    raise
             all_results = [r for r in all_results if not (
                 r["model"] == name and int(r["train_size"]) == n)]
             all_results.append(result)

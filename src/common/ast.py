@@ -34,7 +34,14 @@ def language_name(raw):
 @lru_cache(maxsize=16)
 def parser_for(language):
     try:
-        from tree_sitter import Parser
+        from tree_sitter import Language, Parser
+        if language == "cpp":
+            try:
+                import tree_sitter_cpp
+            except ImportError:
+                pass
+            else:
+                return Parser(Language(tree_sitter_cpp.language()))
         from tree_sitter_language_pack import get_language
     except ImportError as exc:
         raise RuntimeError("AST experiments require: pip install -r requirements-ast.txt") from exc

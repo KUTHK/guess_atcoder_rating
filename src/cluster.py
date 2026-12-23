@@ -12,14 +12,14 @@ only for diagnostics, and (optionally) post-hoc cluster-to-Rating calibration.
 
 import argparse
 from collections import Counter
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-import re
 import time
 
 import joblib
+from src.common.studies import selection_id, study_dir, study_run
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -45,14 +45,12 @@ def load_yaml(path):
 
 
 def best_run(project_root, experiment):
-    root = project_root / "outputs" / experiment
-    paths = sorted((p for p in root.glob("*/run_info.json")
-                    if p.parent.is_dir()), reverse=True)
-    for path in paths:
-        info = json.loads(path.read_text(encoding="utf-8"))
+    from src.experiment_index import regression_runs
+
+    for run, info in regression_runs(project_root / "outputs", experiment):
         if info.get("status") == "completed" and info.get("sample_ids_file"):
-            return path.parent
-    raise FileNotFoundError(f"No completed run with sample_ids_file under {root}; "
+            return run
+    raise FileNotFoundError(f"No completed run with sample_ids_file for {experiment}; "
                             "specify --run-dir pointing to a src.halfday run")
 
 
@@ -297,9 +295,7 @@ def plot_scatter(out, embeddings, rows, clusters, seed):
     plt.close(fig)
 
 
-def analyze_model(model_name, groups, out_root, dataset_id, run_info, cfg, seed, unit="submission"):
-    out = out_root / model_name
-    out.mkdir(parents=True, exist_ok=False)
+def analyze_model(model_name, groups, out, dataset_id, cfg, seed, unit="submission"):
     if model_name == "tfidf":
         xs, preprocess = tfidf_embeddings(groups, cfg, seed)
     elif model_name == "ast":
@@ -398,10 +394,10 @@ def main(argv=None):
     groups = fetch_records(manifest, ids, data_root)
     seed = int(cfg.get("seed", 42))
     all_models = MODELS if "all" in args.models else tuple(dict.fromkeys(args.models))
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    output = project / "outputs" / "clustering" / stamp
-    output.mkdir(parents=True, exist_ok=False)
-    result = {"run_dir": str(run_dir), "dataset_id": info.get("dataset_id"),
+    output = study_dir(project, "clustering")
+    changed = args.manifest or args.selection or args.max_train
+    dataset_id = selection_id(groups, None if changed else info.get("dataset_id"))
+    result = {"run_dir": str(run_dir), "dataset_id": dataset_id,
               "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
               "selection": str(selection), "models": list(all_models), "unit": args.unit,
               "counts": {s: len(groups[s]) for s in SPLITS}, "config": cfg,
@@ -412,7 +408,11 @@ def main(argv=None):
         print(f"Clustering features: {model_name}", flush=True)
         start = time.monotonic()
         try:
-            scores = analyze_model(model_name, groups, output, info.get("dataset_id"), info, cfg, seed, args.unit)
+            with study_run(output, model_name, groups=groups, dataset_id=dataset_id,
+                           label=info.get("dataset_name") if not changed else None,
+                           task="clustering", representation="ast_statistics" if model_name == "ast" else model_name,
+                           model="kmeans", cfg=cfg, seed=seed, extra={"unit": args.unit}) as dest:
+                scores = analyze_model(model_name, groups, dest, dataset_id, cfg, seed, args.unit)
             all_scores.extend(scores)
             pd.DataFrame(all_scores).to_csv(output / "comparison.csv", index=False, encoding="utf-8-sig")
             print(f"  completed in {time.monotonic()-start:.0f}s", flush=True)

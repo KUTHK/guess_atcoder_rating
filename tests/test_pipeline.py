@@ -76,9 +76,13 @@ def test_cli_baseline_and_linear(sample_project):
                        check=True, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     output = root / "outputs"
     for name in ("mean_baseline", "linear_tfidf"):
-        runs = sorted((output / name).iterdir())
+        runs = [f.parent for f in output.rglob("run_info.json")
+                if json.loads(f.read_text(encoding="utf-8")).get("experiment") == name]
         assert len(runs) == 1
         run = runs[0]
+        assert run.relative_to(output).parts[1:5] == (
+            "regression", "tfidf" if name == "linear_tfidf" else "none",
+            "linear" if name == "linear_tfidf" else "mean", "native")
         metric = json.loads((run / "metrics.json").read_text())
         assert metric["test"]["samples"] > 0
         assert metric["test"]["mae"] >= 0
@@ -86,13 +90,21 @@ def test_cli_baseline_and_linear(sample_project):
         for filename in ("predictions.csv", "history.csv", "learning_curves.png",
                          "rating_scatter.png", "run_info.json", "config_snapshot.yaml"):
             assert (run / filename).is_file(), filename
+        assert (run / "config.yaml").is_file()
+        assert (run / "metadata.json").is_file()
         info = json.loads((run / "run_info.json").read_text())
+        assert json.loads((run / "metadata.json").read_text()) == info
         assert info["contests"] == ["abc100", "abc101"]
         assert info["training_seed"] == 42
         assert info["split_seed"] == 42
         assert info["manifest_sha256"]
         assert info["status"] == "completed"
-    assert (output / "comparison.csv").exists()
+    assert len(list(output.glob("comparisons/regression/*/comparison.csv"))) == 1
+    import csv
+    with (output / "index.csv").open(encoding="utf-8-sig") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 2
+    assert all(r["status"] == "completed" and r["test_fingerprint"] for r in rows)
 
 
 
@@ -169,7 +181,8 @@ def test_config_override_and_run_versions(sample_project):
         subprocess.run([sys.executable, "-m", "src.run", command, "--config", str(cfg),
                         "--training-config", str(training), "--experiment", "linear_tfidf"],
                        check=True, cwd=project_root, capture_output=True, text=True)
-    runs = sorted((root / "outputs" / "linear_tfidf").iterdir())
+    runs = sorted(f.parent for f in (root / "outputs").rglob("run_info.json")
+                  if json.loads(f.read_text(encoding="utf-8")).get("experiment") == "linear_tfidf")
     assert len(runs) == 2
     for run in runs:
         info = json.loads((run / "run_info.json").read_text())
@@ -194,7 +207,8 @@ def test_split_manifest_mismatch_is_detected(sample_project):
     assert "different manifest" in completed.stderr
 
 
-def test_codebert_checkpoints_and_history_with_stub(sample_project, monkeypatch):
+@pytest.mark.parametrize("loss", ["mse", "mae", {"name": "huber", "delta": .75}])
+def test_codebert_checkpoints_and_history_with_stub(sample_project, monkeypatch, loss):
     """Run the real training loop with a tiny local Transformer-compatible stub."""
     import csv
     import types
@@ -236,7 +250,7 @@ def test_codebert_checkpoints_and_history_with_stub(sample_project, monkeypatch)
     output.mkdir()
     predictions, validation = fit_predict(*samples, {
         "seed": 42, "epochs": 2, "patience": 3, "batch_size": 8,
-        "pretrained": "tiny", "device": "cpu", "features": "code_tokens",
+        "pretrained": "tiny", "device": "cpu", "features": "code_tokens", "loss": loss,
     }, output)
     assert len(predictions) == len(samples[2])
     assert validation["samples"] == len(samples[1])
@@ -248,3 +262,6 @@ def test_codebert_checkpoints_and_history_with_stub(sample_project, monkeypatch)
         rows = list(csv.DictReader(f))
     assert len(rows) == 2
     assert all("valid_ac" in row and "valid_loss" in row for row in rows)
+    best_epoch = int((output / "best/best_epoch.txt").read_text())
+    assert best_epoch == int(min(rows, key=lambda r: float(r["valid_mae"]))["epoch"])
+    assert validation["mae"] == pytest.approx(float(rows[best_epoch - 1]["valid_mae"]))

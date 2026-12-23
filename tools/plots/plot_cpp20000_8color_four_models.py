@@ -16,12 +16,16 @@ Examples:
 from __future__ import annotations
 
 import argparse
+
+if __name__ == "__main__" and not __package__:
+    from result_paths import add_result_paths
+else:
+    from tools.plots.result_paths import add_result_paths
 import csv
 import io
 import json
 import sys
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -60,20 +64,16 @@ class DataSource:
             }
         elif self.path.is_dir():
             root = self.path
-            if root.name == 'outputs' and (root / 'color_classification').is_dir():
+            if root.name == 'outputs':
                 root = root.parent
-            if not (root / CLASS_BASE).is_dir() or not (root / RF_BASE).is_dir():
-                raise FileNotFoundError(
-                    f'Both {CLASS_BASE} and {RF_BASE} are required beneath: {root}'
-                )
             self.path = root
-            # Only index outputs, not source archives, virtualenv, or scraped C++ files.
-            for base in (CLASS_BASE, RF_BASE):
-                for file in (root / base).rglob('*'):
-                    if file.is_file():
-                        self.index[file.relative_to(root).as_posix()] = file
+            for file in (root / "outputs").rglob("*"):
+                if file.is_file() and file.suffix.lower() in (".csv", ".json"):
+                    self.index[file.relative_to(root).as_posix()] = file
         else:
             raise FileNotFoundError(f'--source must be a ZIP or project folder: {path}')
+
+        add_result_paths(self.index, self.json)
 
     def exists(self, name: str) -> bool:
         return name in self.index

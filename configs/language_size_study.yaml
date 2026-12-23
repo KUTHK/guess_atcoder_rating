@@ -33,6 +33,7 @@ classical_overhead_minutes: 5
 # All neural models use fixed epochs: EARLY STOPPING OFF.
 training:
   bert:
+    loss: mse  # mae, or {name: huber, delta: 1.0} in standardized units
     pretrained: google-bert/bert-base-uncased
     device: auto
     batch_size: 8
@@ -42,6 +43,7 @@ training:
     weight_decay: 0.01
     save_optimizer: false
   codebert:
+    loss: mse  # mae, or {name: huber, delta: 1.0} in standardized units
     pretrained: microsoft/codebert-base
     device: auto
     batch_size: 8

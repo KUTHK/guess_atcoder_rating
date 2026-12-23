@@ -25,7 +25,9 @@ def test_recover_predictions(sample_project, name, model):
         if cmd == "train":
             args.extend(("--experiment", name))
         subprocess.run(args, check=True, cwd=project, capture_output=True, text=True)
-    run = next((root / "outputs" / name).iterdir())
+    from src.plot_results import newest_run
+    run = newest_run(root / "outputs", name, for_prediction=True)
+    assert run.relative_to(root / "outputs").parts[3:5] == (model, "native")
     original = list(csv.DictReader((run / "predictions.csv").open(encoding="utf-8")))
     (run / "predictions.csv").unlink()
     (run / "rating_scatter.png").unlink()

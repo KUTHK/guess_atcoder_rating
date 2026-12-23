@@ -81,7 +81,8 @@ def test_dry_run_and_training_share_exact_dataset(tmp_path):
     assert {x["dataset_id"] for x in details}.__len__() == 1
     assert all(x["status"] == "completed" for x in details)
     assert all((p / "rating_scatter.png").is_file() for p in runs)
-    with (tmp_path / "outputs" / "halfday_comparison.csv").open(newline="", encoding="utf-8") as f:
+    summary, = (tmp_path / "outputs").glob("comparisons/halfday/*/comparison.csv")
+    with summary.open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 2
     assert len({r["dataset_id"] for r in rows}) == 1

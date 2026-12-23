@@ -65,9 +65,12 @@ def test_full_cli_tf_idf_only(tmp_path):
     assert (out / "comparison.csv").exists()
     comp = (out / "comparison.csv").read_text(encoding="utf-8-sig")
     assert "ari_rating_color" in comp
-    assert (out / "tfidf" / "clusters_k2.png").is_file()
-    assert (out / "tfidf" / "cluster_rating_k3.csv").is_file()
-    assert (out / "tfidf" / "assignments.csv").is_file()
+    from src.common.studies import study_path
+    dest = study_path(out, "tfidf")
+    assert dest.parts[-5:-1] == ("clustering", "tfidf", "kmeans", "native")
+    assert (dest / "clusters_k2.png").is_file()
+    assert (dest / "cluster_rating_k3.csv").is_file()
+    assert (dest / "assignments.csv").is_file()
     assert not (out / "ast").exists()
 
 

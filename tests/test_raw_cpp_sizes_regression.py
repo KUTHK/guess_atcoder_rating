@@ -154,3 +154,22 @@ def test_config_guard(tmp_path, monkeypatch):
     config.write_text(yaml.safe_dump(opts))
     with pytest.raises(ValueError, match='Existing --output-dir'):
         multiple.run(config=config, methods=['ridge'], output_dir=output)
+
+
+def test_dataset_first_default_and_resume(tmp_path, monkeypatch):
+    from src.common.studies import study_path
+    from src.experiment_index import collect
+    from tools.plots.plot_cpp_regression_raw_vs_ast import DatasetSource, metric_pattern
+
+    config, _, _ = fixture_env(tmp_path, monkeypatch)
+    output = multiple.run(config=config, methods=["ridge"])
+    assert output.parent.name == "raw_cpp_sizes_regression"
+    assert len(collect(tmp_path / "outputs")) == 3
+    with DatasetSource(tmp_path) as source:
+        for n in multiple.SIZES:
+            run = study_path(output, f"n{n}/ridge")
+            assert run.parts[-5:-1] == ("regression", "tfidf_svd", "ridge", "native")
+            key = source.select(metric_pattern(n, "Ridge", "raw"))
+            assert source.mapping[key] == run / "metrics.json"
+    monkeypatch.setattr(multiple.base, "fit_one", lambda *a: pytest.fail("unexpected refit"))
+    assert multiple.run(config=config, methods=["ridge"], output_dir=output) == output

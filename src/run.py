@@ -1,22 +1,21 @@
 """Simple CLI: prepare data, run reproducible experiments, compare results."""
 import argparse
 import csv
-from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
 from pathlib import Path
 import random
-import re
-import time
 
 import numpy as np
 import yaml
 
 from src.common import manifest, splits
-from src.common.sample_filter import select_samples, sample_fingerprints
+from src.common.sample_filter import dataset_hash, select_samples, sample_fingerprints
 from src.common.dataset import load_samples
 from src.common.metrics import save_results
+from src.common.run_layout import component, comparison_dir, make_run_dir, tracked_run
+from src.experiment_index import read_json, regression_runs
 
 
 def digest(path):
@@ -44,7 +43,7 @@ def latest(artifacts, kind, fallback):
     pointer = artifacts / f"latest_{kind}.txt"
     if not pointer.exists():
         return fallback
-    saved = Path(pointer.read_text(encoding="utf-8").strip())
+    saved = Path(pointer.read_text(encoding="utf-8").strip().replace("\\", "/"))
     return saved if saved.is_absolute() else artifacts / saved
 
 
@@ -57,12 +56,34 @@ def remember(artifacts, kind, path):
     (artifacts / f"latest_{kind}.txt").write_text(str(stored), encoding="utf-8")
 
 
-def timestamp():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def read_yaml(path):
     return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+
+
+def train_regression(outputs, samples, exp, setting, info, snapshot):
+    """Use the same trainer and result contract in standalone and paired studies."""
+    model = exp["model"]
+    setting = dict(setting)
+    setting.pop("training", None)
+    setting["seed"] = int(setting.get("seed", 42))
+    output, layout = make_run_dir(
+        outputs, dataset_id=info["dataset_id"], experiment=setting, cfg=setting,
+        label=info.get("dataset_name"))
+    setting["loss"] = layout["loss_config"]
+    snapshot = {**snapshot, "experiment": exp, "training": setting}
+    info.update(layout, training_config=setting, training_seed=setting["seed"],
+                samples={k: len(v) for k, v in samples.items()})
+    with tracked_run(outputs, output, info, snapshot):
+        random.seed(setting["seed"])
+        np.random.seed(setting["seed"])
+        print(f"Running {info['experiment']} -> {output}", flush=True)
+        module = importlib.import_module(f"src.models.{model}.train")
+        predictions, valid_metrics = module.fit_predict(
+            samples["train"], samples["valid"], samples["test"], setting, output)
+        report = save_results(output, samples["test"], predictions, valid_metrics, setting)
+        info["test_metrics"] = report["test"]
+        print("Test:", json.dumps(report["test"], ensure_ascii=False), flush=True)
+    return output
 
 
 def train_experiments(args, cfg, training, data, artifacts, outputs):
@@ -72,11 +93,12 @@ def train_experiments(args, cfg, training, data, artifacts, outputs):
     # A split always references the exact manifest used to create it.
     manifest_default = artifacts / group.get(
         "manifest_file", latest(artifacts, "manifest", artifacts / "manifest.jsonl").name)
-    if group.get("manifest_path"):
+    if group.get("manifest_path") and not manifest_default.is_file():
         manifest_default = Path(group["manifest_path"])
     index = Path(args.manifest) if args.manifest else manifest_default
     index = index.resolve()
-    if group.get("manifest_sha256") and digest(index) != group["manifest_sha256"]:
+    manifest_sha, split_sha = digest(index), digest(split_path)
+    if group.get("manifest_sha256") and manifest_sha != group["manifest_sha256"]:
         raise ValueError("Split was generated from a different manifest. Run 'split' again.")
     if not index.is_file():
         raise FileNotFoundError(index)
@@ -103,80 +125,55 @@ def train_experiments(args, cfg, training, data, artifacts, outputs):
                              "check languages and available AST parsers")
         fingerprints = sample_fingerprints(samples)
         # Different sample selections must never be presented as directly comparable.
-        dataset_id = hashlib.sha256(json.dumps({
-            "manifest": digest(index), "split": digest(split_path),
-            "samples": fingerprints}, sort_keys=True).encode()).hexdigest()
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", exp["name"]):
-            raise ValueError("Experiment name must be a simple directory name")
+        dataset_id = dataset_hash(manifest_sha, split_sha, fingerprints)
+        component(exp["name"])
         model = exp["model"]
-        # Inheritance: global defaults -> model defaults -> experiment -> its training override.
-        defaults = {k: v for k, v in training.items() if not isinstance(v, dict)}
-        setting = {**defaults, **training.get(model, {}), **exp,
-                   **exp.get("training", {})}
-        setting["seed"] = int(setting.get("seed", 42))
-        random.seed(setting["seed"])
-        np.random.seed(setting["seed"])
-
-        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        output = unique(outputs / exp["name"] / run_id)
-        output.mkdir(parents=True, exist_ok=False)
-        snapshot = {"experiment": exp, "training": setting, "data_filter": {
-            "languages": selection["requested_languages"],
-            "ast_required": selection["ast_required"],
-            "rated_only": cfg.get("rated_only", True)}}
-        (output / "config_snapshot.yaml").write_text(
-            yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        info = {"status": "running", "started_utc": timestamp(), "run_id": output.name,
-                "experiment": exp["name"], "model": model,
+        defaults = {k: v for k, v in training.items() if not isinstance(v, dict) or k == "loss"}
+        setting = {**defaults, **training.get(model, {}), **exp, **exp.get("training", {})}
+        if getattr(args, "loss", None):
+            setting["loss"] = {"name": args.loss}
+            if args.delta is not None:
+                setting["loss"]["delta"] = args.delta
+        info = {"experiment": exp["name"], "dataset_name": cfg.get("dataset_name"),
                 "contests": contest_ids, "contest_count": len(contest_ids),
-                "manifest": str(index), "manifest_sha256": digest(index),
-                "split_file": str(split_path.resolve()), "split_sha256": digest(split_path),
-                "split_seed": group.get("seed"), "training_seed": setting["seed"],
-                "samples": counts, "samples_before_filter": selection["before"],
-                "sample_filter": selection,
-                "sample_fingerprints": fingerprints, "dataset_id": dataset_id,
-                "training_config": setting}
-        path_info = output / "run_info.json"
-        path_info.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-        start = time.perf_counter()
-        print(f"Running {exp['name']} -> {output}", flush=True)
-        try:
-            module = importlib.import_module(f"src.models.{model}.train")
-            predictions, valid_metrics = module.fit_predict(
-                samples["train"], samples["valid"], samples["test"], setting, output)
-            report = save_results(output, samples["test"], predictions, valid_metrics, setting)
-            info.update(status="completed", test_metrics=report["test"])
-            print("Test:", json.dumps(report["test"], ensure_ascii=False), flush=True)
-        except Exception as exc:
-            info.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-            raise
-        finally:
-            info.update(finished_utc=timestamp(), elapsed_seconds=round(time.perf_counter() - start, 2))
-            path_info.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+                "manifest": str(index), "manifest_sha256": manifest_sha,
+                "split_file": str(split_path.resolve()), "split_sha256": split_sha,
+                "split_seed": group.get("seed"), "samples_before_filter": selection["before"],
+                "sample_filter": selection, "sample_fingerprints": fingerprints,
+                "dataset_id": dataset_id}
+        snapshot = {"data_filter": {"languages": selection["requested_languages"],
+                                    "ast_required": selection["ast_required"],
+                                    "rated_only": cfg.get("rated_only", True)}}
+        train_regression(outputs, samples, exp, setting, info, snapshot)
 
 
 def compare(outputs):
-    """Compare saved models; warn when training/evaluation subsets differ."""
+    """Group completed regression results by dataset, never rank different tasks together."""
     rows = []
-    for report_path in sorted(outputs.rglob("metrics.json")):
-        result = json.loads(report_path.read_text(encoding="utf-8"))
-        run_info = report_path.parent / "run_info.json"
-        detail = json.loads(run_info.read_text(encoding="utf-8")) if run_info.exists() else {}
+    for path, detail in regression_runs(outputs):
+        if detail.get("status", "completed") != "completed":
+            continue
+        report = read_json(path / "metrics.json")
+        if isinstance(report.get("metrics"), dict):
+            report = report["metrics"]
+        test = report.get("test", report.get("test_metrics", report))
+        if not isinstance(test, dict) or not isinstance(test.get("mae"), (int, float)):
+            continue
         selected = detail.get("sample_filter", {})
-        rows.append({"experiment": detail.get("experiment", report_path.parent.name),
-                     "run": detail.get("run_id", "legacy"),
-                     "dataset_id": detail.get("dataset_id", "unknown"),
-                     "excluded_samples": sum(x.get("total", 0)
-                                             for x in selected.get("excluded", {}).values()),
-                     **result["test"]})
+        row = {k: detail.get(k, "") for k in ("experiment", "model", "representation", "loss")}
+        fp = detail.get("sample_fingerprints") or {}
+        row.update(run=detail.get("run_id", path.name), dataset_id=detail.get("dataset_id") or "unknown",
+                   valid_fingerprint=fp.get("valid"), test_fingerprint=fp.get("test"),
+                   run_dir=path.relative_to(outputs).as_posix(),
+                   excluded_samples=sum(x.get("total", 0) for x in selected.get("excluded", {}).values()))
+        row.update({k: test.get(k) for k in ("mae", "rmse", "spearman", "color_accuracy", "samples")})
+        rows.append(row)
     if not rows:
-        raise FileNotFoundError("No metrics.json found; run train first")
-    output = outputs / "comparison.csv"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    fields = ("experiment", "run", "dataset_id", "excluded_samples", "mae",
-              "rmse", "spearman", "color_accuracy", "samples")
+        raise FileNotFoundError("No completed regression metrics found; run train first")
+    rows.sort(key=lambda row: (row["dataset_id"], row["experiment"], row["run"]))
+    output = comparison_dir(outputs, "regression") / "comparison.csv"
     with output.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
     print(f"Comparison: {output}")
@@ -184,8 +181,9 @@ def compare(outputs):
     if len(ids) > 1 or "unknown" in ids:
         print("WARNING: Some runs use different or unverified datasets. "
               "Do not directly compare MAE/AC across different dataset_id values.")
-    for row in sorted(rows, key=lambda r: r["mae"]):
+    for row in rows:
         print(row)
+    return output
 
 
 def main():
@@ -194,6 +192,8 @@ def main():
     parser.add_argument("--config", default="configs/experiments.yaml")
     parser.add_argument("--training-config", help="Training hyperparameters (default: configs/training.yaml)")
     parser.add_argument("--experiment", help="Experiment name (train/plot/predict); omit to train all")
+    parser.add_argument("--loss", choices=("mse", "mae", "huber"), help="Override one regression experiment")
+    parser.add_argument("--delta", type=float, help="Huber threshold in standardized units")
     parser.add_argument("--contests", "--contest", nargs="+", metavar="ID")
     parser.add_argument("--manifest", help="Manifest input for split/train or output path for manifest")
     parser.add_argument("--split-file", help="Split file to use for train")
@@ -201,6 +201,10 @@ def main():
     parser.add_argument("--save", action="store_true", help="Also save plotted figures as PNG")
     parser.add_argument("--no-show", action="store_true", help="Generate figures without GUI windows")
     args = parser.parse_args()
+    if args.loss and (args.command != "train" or not args.experiment):
+        parser.error("--loss requires train --experiment NAME")
+    if args.delta is not None and args.loss != "huber":
+        parser.error("--delta requires --loss huber")
     if args.contests is not None and args.command != "manifest":
         parser.error("--contests can only be used with the manifest command")
 
@@ -241,9 +245,9 @@ def main():
         from src.predict_saved import predict_saved
         if not args.run_dir and not args.experiment:
             parser.error("predict requires --experiment or --run-dir")
-        target = Path(args.run_dir) if args.run_dir else newest_run(outputs, args.experiment)
+        target = Path(args.run_dir) if args.run_dir else newest_run(outputs, args.experiment, for_prediction=True)
         print(f"Predicting from: {target}")
-        predict_saved(target)
+        predict_saved(target, data_dir=data)
     elif args.command == "plot":
         from src.plot_results import newest_run, plot_run
         if not args.run_dir and not args.experiment:
