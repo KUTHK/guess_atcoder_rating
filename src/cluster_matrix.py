@@ -10,6 +10,7 @@ labels only, then evaluate a labeled confusion matrix on TEST. The alignment
 is post-hoc supervised labeling, not part of K-means fitting.
 """
 import argparse
+from src.common.studies import members, study_path
 import json
 from pathlib import Path
 
@@ -159,10 +160,11 @@ def save_from_assignments(assignments_file, out_dir=None, ks=None):
 
 
 def newest_clustering(root):
-    if not root.is_dir():
-        raise FileNotFoundError(f"Clustering output directory not found: {root}")
-    for candidate in sorted((p for p in root.iterdir() if p.is_dir()), reverse=True):
-        if list(candidate.glob("*/assignments.csv")):
+    candidates = [p for base in (root, root.parent / "comparisons" / "clustering")
+                  for p in base.glob("*") if p.is_dir()]
+    for candidate in sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True):
+        if list(candidate.glob("*/assignments.csv")) or any(
+                (study_path(candidate, k) / "assignments.csv").is_file() for k in members(candidate)):
             return candidate
     raise FileNotFoundError(f"No assignments.csv found in {root}; run src.cluster first")
 
@@ -175,12 +177,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     directory = Path(args.run_dir).resolve() if args.run_dir else newest_clustering(root / "outputs" / "clustering")
-    models = args.models or [p.name for p in sorted(directory.iterdir())
+    models = args.models or list(members(directory)) or [p.name for p in sorted(directory.iterdir())
                              if p.is_dir() and (p / "assignments.csv").is_file()]
     if not models:
         raise FileNotFoundError(f"No model assignments.csv found in {directory}")
     for model in models:
-        model_dir = directory / model
+        model_dir = study_path(directory, model)
         generated = save_from_assignments(model_dir / "assignments.csv", ks=args.k)
         for filename in generated:
             print(f"Saved: {model_dir / filename}", flush=True)

@@ -10,15 +10,18 @@ Only existing saved predictions/metrics are read. No model re-training occurs.
 from __future__ import annotations
 
 import argparse
+
+if __name__ == "__main__" and not __package__:
+    from result_paths import add_result_paths
+else:
+    from tools.plots.result_paths import add_result_paths
 import csv
 import io
 import json
 import math
-import os
 import re
 import sys
 import zipfile
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,7 +57,7 @@ def normalize_member(name: str) -> str:
 
 
 class DatasetSource:
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, *, loss="mse"):
         self.path = Path(root).expanduser().resolve()
         if not self.path.exists():
             raise PlotError(f"--source does not exist: {self.path}")
@@ -91,6 +94,11 @@ class DatasetSource:
                     "outputs/" + p.relative_to(search).as_posix(): p
                     for p in search.rglob("*") if p.is_file() and p.suffix.lower() in (".json", ".csv")
                 }
+        if loss != "mse":
+            # Historical Transformer runs had a fixed MSE objective.
+            self.mapping = {k: v for k, v in self.mapping.items()
+                            if not re.match(r"outputs/study_cpp_n[0-9]+_L256__", k)}
+        add_result_paths(self.mapping, self.json, loss=loss)
         if not self.mapping:
             raise PlotError(f"No outputs CSV or JSON files found in: {self.path}")
 
@@ -604,6 +612,8 @@ def create_plots(runs: dict, out: Path, sizes: tuple[int, ...] = SIZES) -> None:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description='Plot C++ Rating regressions separately for Raw and AST, with fixed model colors.')
+    parser.add_argument("--loss", choices=("mse", "mae", "huber"), default="mse",
+                        help="Select a common Transformer objective for raw and AST runs")
     parser.add_argument('--source', default='.', help='Project root, outputs folder or analysis_results.zip')
     parser.add_argument('--out', default='figures/plots_cpp_regression_raw_ast_separate', help='Output directory')
     parser.add_argument('--sizes', type=int, nargs='+', default=list(SIZES), choices=list(SIZES))
@@ -614,7 +624,7 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         sizes = tuple(sorted(set(args.sizes)))
-        with DatasetSource(args.source) as src:
+        with DatasetSource(args.source, loss=args.loss) as src:
             runs = load_all(src, sizes)
         create_plots(runs, Path(args.out).expanduser().resolve(), sizes)
         return 0

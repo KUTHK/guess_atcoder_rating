@@ -12,6 +12,7 @@ import random
 
 import numpy as np
 from sklearn.metrics import accuracy_score, f1_score
+from src.common.losses import classification_loss, loss_spec
 
 
 class TokenDataset:
@@ -109,7 +110,8 @@ def train_binary_transformer(name, groups, texts, output, cfg, seed, report_fn,
         weights = np.ones(2, dtype=float)
     else:
         raise ValueError("class_weights must be 'balanced' or 'none'")
-    loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=device))
+    loss_fn = classification_loss(
+        cfg, weight=torch.tensor(weights, dtype=torch.float32, device=device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-5)),
                                   weight_decay=float(cfg.get("weight_decay", 0.01)))
     total_steps = len(loaders["train"]) * epochs
@@ -273,7 +275,10 @@ def train_binary_transformer(name, groups, texts, output, cfg, seed, report_fn,
         "scheduler_extension_policy": "new_linear_schedule_for_additional_epochs" if initial_checkpoint else "initial_schedule",
         "scaler_rng_restored": full_resume,
         "selection_metric": "validation_macro_f1", "decision_threshold": 0.5,
-        "loss": "weighted_cross_entropy", "train_class_counts": train_count.tolist(),
+        "loss": loss_spec(cfg, default="cross_entropy")["name"],
+        "loss_config": loss_spec(cfg, default="cross_entropy"),
+        "class_weights": cfg.get("class_weights", "balanced"),
+        "train_class_counts": train_count.tolist(),
         "train_class_weights": weights.tolist(), "batch_size": bs,
         "max_length": max_length, "device": str(device),
         "early_stopping": False, "saved_all_checkpoints": bool(cfg.get("save_all_checkpoints", False)),
@@ -284,7 +289,4 @@ def train_binary_transformer(name, groups, texts, output, cfg, seed, report_fn,
         "initial_best_was_retained": bool(initial_checkpoint is not None and best_epoch == 0),
     }, indent=2), encoding="utf-8")
     report_fn(output, history)
-    del model
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
     return test_probability

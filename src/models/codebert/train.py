@@ -3,6 +3,7 @@ import random
 import numpy as np
 from src.common.metrics import COLOR_EDGES, metrics, plot_history, write_history
 from src.common.preprocess import represent
+from src.common.losses import regression_loss, loss_spec
 from .model import build_model
 
 
@@ -43,6 +44,7 @@ def fit_predict(train, valid, test, cfg, output):
     test_loader = make_loader(test)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.get("lr", 2e-5),
                                   weight_decay=cfg.get("weight_decay", 0.01))
+    loss_fn = regression_loss(cfg)
 
     def predict(loader):
         model.eval()
@@ -50,8 +52,7 @@ def fit_predict(train, valid, test, cfg, output):
         with torch.no_grad():
             for ids, mask, labels in loader:
                 pred = model(ids.to(device), mask.to(device))
-                total_loss += float(torch.nn.functional.mse_loss(
-                    pred, labels.to(device), reduction="sum").item())
+                total_loss += float(loss_fn(pred, labels.to(device)).item()) * len(labels)
                 total_items += len(labels)
                 predictions.extend((pred.cpu().numpy() * std + mean).tolist())
         return np.asarray(predictions), total_loss / total_items
@@ -74,7 +75,7 @@ def fit_predict(train, valid, test, cfg, output):
         for ids, mask, labels in progress:
             optimizer.zero_grad()
             pred = model(ids.to(device), mask.to(device))
-            loss = torch.nn.functional.mse_loss(pred, labels.to(device))
+            loss = loss_fn(pred, labels.to(device))
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -114,7 +115,7 @@ def fit_predict(train, valid, test, cfg, output):
               f"valid loss {val_loss:.4f} | valid AC {record['valid_ac']:.1f}% | "
               f"valid MAE {val_metrics['mae']:.1f}", flush=True)
 
-    plot_history(output, history, loss_label="MSE (standardized rating)")
+    plot_history(output, history, loss_label=f"{loss_spec(cfg, default='mse')['name'].upper()} (standardized rating)")
     # Safe for checkpoints produced by this project; full dictionaries include optimizer data.
     checkpoint = torch.load(checkpoints / f"epoch_{best_epoch:03d}.pt",
                             map_location=device, weights_only=True)

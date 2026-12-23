@@ -3,11 +3,10 @@
 No regression head, no KMeans labels, no early stopping. 25 full epochs
 by default; the best validation Macro-F1 epoch is used only for final test.
 """
-import csv
-from pathlib import Path
 import random
 
 import numpy as np
+from src.common.losses import classification_loss, loss_spec
 
 
 class CodeDataset:
@@ -93,10 +92,9 @@ def train_transformer(name, groups, output, cfg, seed, helpers):
     weights[nonzero] = 1 / np.sqrt(counts[nonzero])
     weights[nonzero] /= weights[nonzero].mean()
     weights[nonzero] = np.clip(weights[nonzero], 0.25, 3.0)
-    criterion = nn.CrossEntropyLoss(
-        weight=torch.tensor(weights, dtype=torch.float32, device=device)
-        if cfg.get("class_weights", True) else None
-    )
+    criterion = classification_loss(
+        cfg, weight=(torch.tensor(weights, dtype=torch.float32, device=device)
+                     if cfg.get("class_weights", True) else None))
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-5)),
                                   weight_decay=float(cfg.get("weight_decay", 0.01)))
     steps = len(loaders["train"]) * epochs
@@ -172,7 +170,10 @@ def train_transformer(name, groups, output, cfg, seed, helpers):
     helpers["plot_history"](output, history)
     helpers["save_model_info"](output, {
         "pretrained": pretrained, "best_epoch": best_epoch, "trained_epochs": epochs,
-        "selection_metric": "validation_macro_f1", "class_weights": weights.tolist(),
+        "selection_metric": "validation_macro_f1",
+        "loss": loss_spec(cfg, default="cross_entropy")["name"],
+        "loss_config": loss_spec(cfg, default="cross_entropy"),
+        "class_weights": weights.tolist() if cfg.get("class_weights", True) else None,
         "checkpoint": str(path), "fp16": fp16, "batch_size": bs, "max_length": length,
         "device": str(device), "early_stopping": False,
     })

@@ -120,9 +120,16 @@ def sample_fingerprints(groups):
     hashes = {}
     for split, samples in groups.items():
         h = hashlib.sha256()
-        for s in sorted(samples, key=lambda s: s.sample_id):
-            h.update(json.dumps([s.sample_id, s.rating], ensure_ascii=False,
+        pairs = ((s["sample_id"], s["rating"]) if isinstance(s, dict) else (s.sample_id, s.rating)
+                 for s in samples)
+        for sample_id, rating in sorted(pairs):
+            h.update(json.dumps([sample_id, rating], ensure_ascii=False,
                                 separators=(",", ":")).encode("utf-8"))
             h.update(b"\n")
         hashes[split] = h.hexdigest()
     return hashes
+
+
+def dataset_hash(manifest_sha, split_sha, fingerprints):
+    payload = {"manifest": manifest_sha, "split": split_sha, "samples": fingerprints}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()

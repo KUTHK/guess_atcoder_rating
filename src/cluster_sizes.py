@@ -8,18 +8,18 @@ Run from project root::
     python -m src.cluster_sizes --models tfidf ast
     python -m src.cluster_sizes --models all
 
-Existing src.cluster and src.cluster_matrix are imported WITHOUT modification.
 """
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import time
 
 import joblib
+from src.common.studies import study_dir, study_path, study_run
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -51,19 +51,24 @@ def _path_in_run(raw: str, ref_file: Path, project: Path) -> Path:
 
 
 def load_reference(project: Path, n: int, max_length: int, specified: str | None = None):
-    """Load completed study run, not the (possibly different) latest halfday run."""
+    """Resolve an exact study selection, with verified prepared IDs as fallback."""
     if specified:
         p = Path(specified).expanduser().resolve()
         files = [p / "run_info.json" if p.is_dir() else p]
     else:
-        pattern = f"study_cpp_n{n}_L{max_length}__*"
-        files = list((project / "outputs").glob(f"{pattern}/*/run_info.json"))
-        # Allow completed experiment folders with run_info.json directly inside.
-        files += list((project / "outputs").glob(f"{pattern}/run_info.json"))
-        # Prefer completed CodeBERT raw runs, then others; latest within a model.
-        files.sort(key=lambda p: (
-            "__codebert_raw" in p.parent.parent.name or "__codebert_raw" in p.parent.name,
-            p.stat().st_mtime), reverse=True)
+        from src.experiment_index import regression_runs
+
+        prefix = f"study_cpp_n{n}_L{max_length}__"
+        preferred, others = [], []
+        for path, info in regression_runs(project / "outputs"):
+            name = info.get("experiment") or path.parent.name
+            if path.name.startswith(prefix):  # historical flat study folder
+                name = path.name
+            if not isinstance(name, str) or not name.startswith(prefix):
+                continue
+            target = preferred if name == prefix + "codebert_raw" else others
+            target.append(path / ("metadata.json" if (path / "metadata.json").is_file() else "run_info.json"))
+        files = preferred + others
     rejected = []
     for file in files:
         if not file.is_file():
@@ -71,6 +76,9 @@ def load_reference(project: Path, n: int, max_length: int, specified: str | None
             continue
         try:
             info = json.loads(file.read_text(encoding="utf-8-sig"))
+            if (info.get("schema_version") == 1
+                    and int(info.get("training_config", {}).get("max_length", -1)) != max_length):
+                continue
             if info.get("status") not in (None, "completed"):
                 rejected.append(f"{file}: status={info['status']}")
                 continue
@@ -99,6 +107,18 @@ def load_reference(project: Path, n: int, max_length: int, specified: str | None
             rejected.append(f"{file}: {exc}")
             if specified:
                 raise ValueError(f"Cannot use explicit study run for train={n}: {exc}") from exc
+    # A checkout may have verified selections but no local training outputs.
+    # Only the standard study is eligible. short512 is a different population.
+    pattern = f"language_size_study/selection_cpp_{n}_*.json"
+    if not specified and not files and any((project / "artifacts").glob(pattern)):
+        from src.prepared import selections
+
+        matches = list(selections(project / "artifacts", (pattern,)))
+        if len(matches) == 1:
+            _validate_selection(matches[0]["ids"], n)
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple saved selections for n={n}. Specify --run-dir-{n}")
     explanation = "; ".join(rejected[:3]) if rejected else "no matching study run_info.json"
     raise FileNotFoundError(
         f"Could not locate a completed C++ study run for train={n}, L={max_length}: {explanation}. "
@@ -192,7 +212,6 @@ def _features_for(model, groups, cfg, seed, shared_union=None, shared_x=None):
 
 def run_one_model(name, groups, out, n, dataset_id, cfg, seed, unit, shared_union, shared_x):
     """Same K-means/evaluation as src.cluster, with optional shared BERT features."""
-    out.mkdir(parents=True, exist_ok=False)
     xs, fitted = _features_for(name, groups, cfg, seed, shared_union, shared_x)
     if name in ("tfidf", "ast"):
         joblib.dump(fitted, out / "feature_pipeline.joblib")
@@ -307,7 +326,8 @@ def run(*, config="configs/clustering.yaml", max_length=256, models=("tfidf", "a
         print("NOTE: distinct manifests; validating true rating values for held-out IDs next.", flush=True)
     print("STUDY REFERENCES:", flush=True)
     for n in SIZES:
-        print(f"  n={n}: {refs[n]['run_dir']} | dataset_id={refs[n]['dataset_id']}", flush=True)
+        source = refs[n]["run_dir"] or refs[n]["selection"]
+        print(f"  n={n}: {source} | dataset_id={refs[n]['dataset_id']}", flush=True)
     if dry_run:
         print("DRY RUN: no raw source files read; no models fitted; no outputs written.")
         return None
@@ -321,9 +341,7 @@ def run(*, config="configs/clustering.yaml", max_length=256, models=("tfidf", "a
             for row in all_groups[n][s]:
                 if row["rating"] != anchor[s][row["sample_id"]]:
                     raise ValueError(f"n={n}: Rating mismatch for {row['sample_id']} across studies")
-    output = (Path(output_dir).expanduser().resolve() if output_dir else
-              project / "outputs" / "clustering_sizes" /
-              datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+    output = study_dir(project, "clustering_sizes", output_dir)
     output.mkdir(parents=True, exist_ok=True)
     metadata = {
         "sizes": list(SIZES), "models": list(requested), "unit": unit,
@@ -383,7 +401,7 @@ def run(*, config="configs/clustering.yaml", max_length=256, models=("tfidf", "a
                 sig_file.write_text(json.dumps(signature, indent=2), encoding="utf-8")
             shared, _ = cluster.transformer_embeddings(union, name, cfg, seed, feature_folder)
         for n in SIZES:
-            destination = output / f"n{n}" / name
+            destination = study_path(output, f"n{n}/{name}")
             metrics_file = destination / "metrics.csv"
             if metrics_file.exists() and (destination / "assignments.csv").is_file():
                 print(f"  REUSE n={n}/{name}", flush=True)
@@ -394,9 +412,13 @@ def run(*, config="configs/clustering.yaml", max_length=256, models=("tfidf", "a
                                           "Inspect/remove only that model folder before retrying.")
                 start = time.monotonic()
                 print(f"  K-means n={n} | train={len(all_groups[n]['train'])}", flush=True)
-                summary = run_one_model(name, all_groups[n], destination, n,
-                                        refs[n]["dataset_id"], cfg, seed, unit,
-                                        union if shared is not None else None, shared)
+                with study_run(output, f"n{n}/{name}", groups=all_groups[n], dataset_id=refs[n]["dataset_id"],
+                               label=f"study_cpp_n{n}", task="clustering", model="kmeans",
+                               representation="ast_statistics" if name == "ast" else name, cfg=cfg,
+                               seed=seed, extra={"unit": unit, "max_length": max_length}) as destination:
+                    summary = run_one_model(name, all_groups[n], destination, n,
+                                            refs[n]["dataset_id"], cfg, seed, unit,
+                                            union if shared is not None else None, shared)
                 print(f"  DONE n={n}/{name} in {time.monotonic()-start:.1f}s", flush=True)
             all_scores = [row for row in all_scores if not (
                 row.get("model") == name and int(row.get("train_size", -1)) == n)]

@@ -27,7 +27,7 @@ from src.language_size_study import (
     cleanup_checkpoints, completed_run, dataset_identity,
     grouped_sizes, read_yaml, select_manifest_pair, verify_groups,
 )
-from src.run import unique
+from src.common.run_layout import comparison_dir
 
 SPLITS = ("train", "valid", "test")
 EXPERIMENTS = ("bert_raw", "bert_ast_tokens", "codebert_raw", "codebert_ast_tokens")
@@ -315,7 +315,7 @@ def run_study(args):
         artifacts, 50, 149, args.manifest, args.split_file,
     )
     split = load_split(split_file)
-    print(f"EXACT DATASET: abc050..abc149 / C++ / 100 contests", flush=True)
+    print("EXACT DATASET: abc050..abc149 / C++ / 100 contests", flush=True)
     print(f"MANIFEST: {manifest}\nSPLIT: {split_file}", flush=True)
     print("FILTER: BERT(raw,AST) AND CodeBERT(raw,AST) must ALL fit within 512 tokens", flush=True)
     groups, counts = load_or_filter(manifest, split, data, artifacts, cfg, msha, ssha)
@@ -377,7 +377,7 @@ def run_study(args):
         return []
     runs = []
     failures = []
-    summary_path = unique(output / "short512_comparison.csv")
+    summary_path = comparison_dir(output, "short512") / "comparison.csv"
     for n, samples, dsid in selected:
         sample_file = artifacts / "short512_study" / f"samples_cpp_{n}_{dsid[:16]}.json"
         if not sample_file.exists():
@@ -414,7 +414,7 @@ def run_study(args):
                             caps={"train": n, "valid": len(samples["valid"]),
                                   "test": len(samples["test"])},
                         )
-                    if not args.keep_all_checkpoints:
+                    if prior is None and not args.keep_all_checkpoints:
                         cleanup_checkpoints(run_dir)
                     runs.append(run_dir)
                     write_summary(summary_path, runs)

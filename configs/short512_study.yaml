@@ -16,6 +16,7 @@ candidate_factor: 12
 
 training:
   bert:
+    loss: mse  # mae, or {name: huber, delta: 1.0} in standardized units
     pretrained: google-bert/bert-base-uncased
     device: auto
     batch_size: 4   # RTX 2070 (8GB); 512 tokens may not fit at batch 8
@@ -25,6 +26,7 @@ training:
     weight_decay: 0.01
     save_optimizer: false
   codebert:
+    loss: mse  # mae, or {name: huber, delta: 1.0} in standardized units
     pretrained: microsoft/codebert-base
     device: auto
     batch_size: 4

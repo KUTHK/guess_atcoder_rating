@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import time
 
 import joblib
+from src.common.studies import study_dir, study_path, study_run
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -28,7 +29,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, adjusted_mutual_info_score, adjusted_rand_score,
                              average_precision_score, balanced_accuracy_score, confusion_matrix,
-                             f1_score, precision_recall_fscore_support, roc_auc_score,
+                             precision_recall_fscore_support, roc_auc_score,
                              silhouette_score)
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
@@ -281,7 +282,6 @@ def execute_model(name, x, y, settings, seed):
 
 
 def save_output(folder, rows, y, prediction, probabilities, clusters, stats, name):
-    folder.mkdir(parents=True, exist_ok=False)
     plot_confusion(folder, y, prediction)
     pd.DataFrame([{
         'sample_id': row['sample_id'], 'user_id': row['user_id'],
@@ -343,8 +343,7 @@ def run(config_path='configs/binary_nonbert.yaml', *, representations=FEATURES,
     for n in sizes:
         if min(counts[str(n)]['train'].values()) == 0:
             raise ValueError(f'n={n}: Train has only one of two classes')
-    out = Path(output_dir).expanduser().resolve() if output_dir else (
-        cfg['_project'] / 'outputs' / 'binary_nonbert' / datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+    out = study_dir(cfg["_project"], "binary_nonbert", output_dir)
     metadata = {'purpose': 'C++ non-BERT binary supervised classification and k=2 clustering',
                 'positive': 'Gray (<400)', 'models': list(methods),
                 'features': list(representations), 'reference': reference_info,
@@ -353,7 +352,7 @@ def run(config_path='configs/binary_nonbert.yaml', *, representations=FEATURES,
                 'seed': int(cfg.get('seed', 42))}
     # Preserve previous settings/IDs when resuming, allow selecting more methods later.
     meta = out / 'run_info.json'
-    if out.exists() and any(out.iterdir()):
+    if output_dir and out.exists() and any(out.iterdir()):
         if not meta.exists():
             raise FileExistsError(f'Output is not empty without run_info.json: {out}')
         old = json.loads(meta.read_text(encoding='utf-8'))
@@ -370,24 +369,28 @@ def run(config_path='configs/binary_nonbert.yaml', *, representations=FEATURES,
         known = pd.read_csv(compare).to_dict('records')
     # One majority baseline per train size, independent of feature representation.
     for n in sizes:
-        dest = out / f'n{n}' / 'majority'
+        dest = study_path(out, f"n{n}/majority")
         if (dest / 'metrics.json').is_file():
             base = json.loads((dest / 'metrics.json').read_text(encoding='utf-8'))
         else:
             if dest.exists():
                 raise FileExistsError(f'Incomplete baseline: {dest}')
-            rows = groups[n]
-            clf = DummyClassifier(strategy='most_frequent')
-            zeros = np.zeros((len(rows['train']), 1), dtype=np.int8)
-            clf.fit(zeros, rating_labels(rows['train']))
-            predictions = clf.predict(np.zeros((len(rows['test']), 1)))
-            base = metrics(rating_labels(rows['test']), predictions)
-            base.update({'representation': 'none', 'method': 'majority', 'train_size': n,
-                         'dataset_id': reference_info['references'][str(n)]['dataset_id'],
-                         'elapsed_seconds': 0.0})
-            save_output(dest, rows['test'], rating_labels(rows['test']), predictions,
-                        None, None, base, 'majority')
-            joblib.dump(clf, dest / 'model.joblib')
+            with study_run(out, f"n{n}/majority", groups=groups[n],
+                           dataset_id=reference_info["references"][str(n)]["dataset_id"],
+                           label=f"study_cpp_n{n}", task="classification_binary", model="majority",
+                           representation="none", seed=metadata["seed"], cfg={}) as dest:
+                rows = groups[n]
+                clf = DummyClassifier(strategy='most_frequent')
+                zeros = np.zeros((len(rows['train']), 1), dtype=np.int8)
+                clf.fit(zeros, rating_labels(rows['train']))
+                predictions = clf.predict(np.zeros((len(rows['test']), 1)))
+                base = metrics(rating_labels(rows['test']), predictions)
+                base.update({'representation': 'none', 'method': 'majority', 'train_size': n,
+                             'dataset_id': reference_info['references'][str(n)]['dataset_id'],
+                             'elapsed_seconds': 0.0})
+                save_output(dest, rows['test'], rating_labels(rows['test']), predictions,
+                            None, None, base, 'majority')
+                joblib.dump(clf, dest / 'model.joblib')
         known = [r for r in known if not (r.get('method') == 'majority' and
                  int(r.get('train_size', -1)) == n)]
         known.append(base)
@@ -401,7 +404,8 @@ def run(config_path='configs/binary_nonbert.yaml', *, representations=FEATURES,
             subset = {split: rating_labels(rows[split]) for split in SPLITS}
             feature_path = out / f'n{n}' / feature
             feature_path.mkdir(parents=True, exist_ok=True)
-            todo = [m for m in methods if not (feature_path / m / 'metrics.json').exists()]
+            paths = {m: study_path(out, f"n{n}/{feature}/{m}") for m in methods}
+            todo = [m for m, path in paths.items() if not (path / "metrics.json").exists()]
             if not todo:
                 print(f'REUSE n={n}/{feature}: all requested results already saved')
                 continue
@@ -410,40 +414,45 @@ def run(config_path='configs/binary_nonbert.yaml', *, representations=FEATURES,
             # Pipeline saved once per (size, representation); avoid per-submission caches.
             joblib.dump(encoder, feature_path / 'feature_pipeline.joblib')
             for method in todo:
-                destination = feature_path / method
+                destination = paths[method]
                 if destination.exists():
                     raise FileExistsError(f'Incomplete result {destination}; check before rerunning')
-                start = time.monotonic()
-                print(f'  FIT {method}', flush=True)
-                fitted, preds, prob, clusters, extra = execute_model(method, matrices, subset, cfg, seed)
-                result = metrics(subset['test'], preds, prob)
-                if method == 'kmeans':
-                    valid_cluster = fitted.predict(matrices['valid']).astype(int)
-                    valid_pred = np.array([extra['cluster_to_rating_label'][int(k)]
-                                           for k in valid_cluster], dtype=int)
-                    valid_prob = None
-                else:
-                    valid_pred = fitted.predict(matrices['valid']).astype(int)
-                    valid_prob = fitted.predict_proba(matrices['valid'])[:,
-                                 list(fitted.classes_).index(1)]
-                valid_metrics = metrics(subset['valid'], valid_pred, valid_prob)
-                result.update({f'valid_{key}': value for key, value in valid_metrics.items()})
-                result.update({'representation': feature, 'method': method, 'train_size': n,
-                               'dataset_id': reference_info['references'][str(n)]['dataset_id'],
-                               'elapsed_seconds': round(time.monotonic() - start, 2), **extra})
-                save_output(destination, rows['test'], subset['test'], preds, prob, clusters,
-                            result, method)
-                joblib.dump(fitted, destination / 'model.joblib')
-                if method == 'mlp' and getattr(fitted, 'loss_curve_', None):
-                    plt.figure(figsize=(7, 4))
-                    plt.plot(range(1, len(fitted.loss_curve_) + 1), fitted.loss_curve_)
-                    plt.xlabel('Epoch'); plt.ylabel('Train loss'); plt.title('MLP Training')
-                    plt.savefig(destination / 'learning_curves.png', dpi=155)
-                    plt.close()
-                (destination / 'run_info.json').write_text(
-                    json.dumps({'feature': feature, 'method': method, 'train_size': n,
-                                'dataset_id': result['dataset_id'], 'seed': seed}, indent=2),
-                    encoding='utf-8')
+                with study_run(out, f"n{n}/{feature}/{method}", groups=rows,
+                               dataset_id=reference_info["references"][str(n)]["dataset_id"],
+                               label=f"study_cpp_n{n}", task="clustering" if method == "kmeans" else "classification_binary",
+                               model=method, representation=feature, seed=seed, cfg=metadata["settings"]) as destination:
+                    start = time.monotonic()
+                    print(f'  FIT {method}', flush=True)
+                    fitted, preds, prob, clusters, extra = execute_model(method, matrices, subset, cfg, seed)
+                    result = metrics(subset['test'], preds, prob)
+                    if method == 'kmeans':
+                        valid_cluster = fitted.predict(matrices['valid']).astype(int)
+                        valid_pred = np.array([extra['cluster_to_rating_label'][int(k)]
+                                               for k in valid_cluster], dtype=int)
+                        valid_prob = None
+                    else:
+                        valid_pred = fitted.predict(matrices['valid']).astype(int)
+                        valid_prob = fitted.predict_proba(matrices['valid'])[:,
+                                     list(fitted.classes_).index(1)]
+                    valid_metrics = metrics(subset['valid'], valid_pred, valid_prob)
+                    result.update({f'valid_{key}': value for key, value in valid_metrics.items()})
+                    result.update({'representation': feature, 'method': method, 'train_size': n,
+                                   'dataset_id': reference_info['references'][str(n)]['dataset_id'],
+                                   'elapsed_seconds': round(time.monotonic() - start, 2), **extra})
+                    save_output(destination, rows['test'], subset['test'], preds, prob, clusters,
+                                result, method)
+                    joblib.dump(fitted, destination / 'model.joblib')
+                    if method == 'mlp' and getattr(fitted, 'loss_curve_', None):
+                        plt.figure(figsize=(7, 4))
+                        plt.plot(range(1, len(fitted.loss_curve_) + 1), fitted.loss_curve_)
+                        plt.xlabel('Epoch'); plt.ylabel('Train loss'); plt.title('MLP Training')
+                        plt.savefig(destination / 'learning_curves.png', dpi=155)
+                        plt.close()
+                if not (out / "runs.json").exists():
+                    (destination / 'run_info.json').write_text(
+                        json.dumps({'feature': feature, 'method': method, 'train_size': n,
+                                    'dataset_id': result['dataset_id'], 'seed': seed}, indent=2),
+                        encoding='utf-8')
                 known = [x for x in known if not (x.get('representation') == feature and
                          x.get('method') == method and int(x.get('train_size', -1)) == n)]
                 known.append(result)

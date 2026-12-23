@@ -8,7 +8,6 @@ Usage:
 
 import argparse
 import csv
-import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -16,16 +15,30 @@ from matplotlib.ticker import MaxNLocator
 import numpy as np
 
 
-def newest_run(outputs, experiment):
-    """Find the latest run containing at least one result CSV."""
+from src.experiment_index import read_json, regression_runs, run_time
+
+
+def newest_run(outputs, experiment, *, for_prediction=False):
+    """Use run timestamps across layouts. Permit live plots while training."""
     root = Path(outputs) / experiment
-    if not root.is_dir():
-        raise FileNotFoundError(f"Experiment directory not found: {root}")
-    runs = sorted((p for p in root.iterdir() if p.is_dir()), reverse=True)
-    for run in runs:
-        if (run / "history.csv").exists() or (run / "predictions.csv").exists():
-            return run
-    raise FileNotFoundError(f"No saved results under: {root}")
+    candidates = []
+    for run, info in regression_runs(outputs, experiment):
+        if info.get("status") == "failed":
+            continue
+        if for_prediction:
+            if info.get("status") != "completed" or not info.get("training_config"):
+                continue
+        elif not any((run / name).is_file() for name in ("history.csv", "predictions.csv")):
+            continue
+        candidates.append((run_time(run, info), run))
+    if not for_prediction and root.is_dir():
+        for run in root.iterdir():
+            if (not (run / "run_info.json").exists() and not (run / "metadata.json").exists()
+                    and any((run / f).is_file() for f in ("history.csv", "predictions.csv"))):
+                candidates.append((run_time(run, {}), run))
+    if candidates:
+        return max(candidates)[1]
+    raise FileNotFoundError(f"No saved results for {experiment} under {outputs}")
 
 
 def read_csv(path):
@@ -54,7 +67,7 @@ def plot_run(run_dir, *, save=False, show=True):
         raise FileNotFoundError(f"Run directory not found: {run}")
     figures = []
     info_path = run / "run_info.json"
-    info = json.loads(info_path.read_text(encoding="utf-8")) if info_path.exists() else {}
+    info = read_json(run / "metadata.json") or read_json(info_path)
     title = f"{info.get('experiment', run.parent.name)}  /  {run.name}"
 
     history = run / "history.csv"
@@ -63,7 +76,10 @@ def plot_run(run_dir, *, save=False, show=True):
         if rows:
             epochs = series(rows, "epoch")
             fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), layout="constrained")
-            loss_unit = "MSE (standardized Rating)" if info.get("model") in ("bert", "codebert") else "MSE (Rating squared)"
+            loss_name = info.get("loss", "mse").upper()
+            loss_unit = (f"{loss_name} (standardized Rating)"
+                         if info.get("model") in ("bert", "codebert")
+                         else "MSE (Rating squared)")
             for ax, name, ylabel in ((axes[0], "loss", loss_unit),
                                      (axes[1], "ac", "AtCoder color accuracy (%)")):
                 has_data = False

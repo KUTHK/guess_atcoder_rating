@@ -7,28 +7,13 @@ from __future__ import annotations
 
 
 def cpp_parser():
-    errors = []
-    for package in ("tree_sitter_language_pack", "tree_sitter_languages"):
-        try:
-            module = __import__(package, fromlist=["get_parser"])
-            return module.get_parser("cpp"), package
-        except (ImportError, AttributeError, TypeError, ValueError) as exc:
-            errors.append(f"{package}: {exc}")
     try:
-        from tree_sitter import Language, Parser
         import tree_sitter_cpp
-        language = Language(tree_sitter_cpp.language())
-        try:
-            parser = Parser(language)
-        except TypeError:
-            parser = Parser()
-            parser.language = language
-        return parser, "tree_sitter_cpp"
-    except (ImportError, AttributeError, TypeError, ValueError) as exc:
-        errors.append(f"tree_sitter_cpp: {exc}")
-    raise RuntimeError("A real Tree-sitter C++ grammar is required for AST input. "
-                       "Install: pip install tree-sitter tree-sitter-cpp. Details: "
-                       + "; ".join(errors))
+        from tree_sitter import Language, Parser
+    except ImportError:
+        from tree_sitter_language_pack import get_parser
+        return get_parser("cpp"), "tree_sitter_language_pack"
+    return Parser(Language(tree_sitter_cpp.language())), "tree_sitter_cpp"
 
 
 def to_ast_text(code: str, parser, max_nodes: int = 4096):

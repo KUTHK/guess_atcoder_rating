@@ -1,0 +1,2 @@
+# Dataset identities depend on the original bytes of the manifest and split.
+artifacts/** -text

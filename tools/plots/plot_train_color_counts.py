@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import csv
 import io
-import math
 import sys
 import zipfile
 from pathlib import Path
@@ -81,7 +80,7 @@ def load_counts(source: Path):
     elif source.is_dir():
         paths = []
         # Accept both skill_pipeline root and outputs directory.
-        for base in (source / 'outputs', source):
+        for base in (source / "outputs", source / "outputs/comparisons", source, source / "comparisons"):
             for sub in ('color_raw_rf_cpp20000', 'color_classification'):
                 folder = base / sub
                 if folder.is_dir():

@@ -95,7 +95,7 @@ def test_filtered_training_and_prediction_replay(sample_project):
         if cmd == "train":
             args += ["--experiment", "linear_tfidf"]
         subprocess.run(args, cwd=project, check=True, capture_output=True, text=True)
-    run = next((root / "outputs" / "linear_tfidf").iterdir())
+    run, = (root / "outputs").glob("*/regression/tfidf/linear/native/*")
     info = json.loads((run / "run_info.json").read_text(encoding="utf-8"))
     assert sum(s["total"] for s in info["sample_filter"]["excluded"].values()) == 4
     assert info["sample_filter"]["requested_languages"] == ["cpp"]
@@ -117,8 +117,8 @@ def test_compare_warns_about_different_datasets(tmp_path, capsys):
         (root / "metrics.json").write_text(json.dumps({
             "test": {"mae": 10, "rmse": 15, "spearman": 0.8,
                      "color_accuracy": 30, "samples": 7}}), encoding="utf-8")
-    compare(tmp_path)
+    summary = compare(tmp_path)
     printed = capsys.readouterr().out
     assert "WARNING" in printed
     assert "Do not directly compare" in printed
-    assert "dataset_id" in (tmp_path / "comparison.csv").read_text(encoding="utf-8")
+    assert "dataset_id" in summary.read_text(encoding="utf-8")

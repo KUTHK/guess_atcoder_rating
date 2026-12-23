@@ -8,6 +8,7 @@ expected_heldout: 800
 ast_max_nodes: 4096
 
 transformer:
+  # loss: cross_entropy  # or {name: focal, gamma: 2.0}
   pretrained:
     bert: google-bert/bert-base-uncased
     codebert: microsoft/codebert-base

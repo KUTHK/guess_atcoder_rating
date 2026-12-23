@@ -89,7 +89,10 @@ def test_existing_selection_check_and_tfidf_classification(tmp_path):
     assert len(df) == 2
     assert set(df['dataset_id']) == {'same-data-id'}
     for name in ('majority', 'tfidf_logreg'):
-        where = result / name
+        from src.common.studies import study_path
+        where = study_path(result, name)
+        assert where.parts[-5] == "classification_8color"
+        assert where.parts[-3:-1] == (name, "native")
         assert (where / 'confusion_matrix.png').is_file()
         assert (where / 'classification_report.json').is_file()
         prediction = pd.read_csv(where / 'predictions.csv')
@@ -154,7 +157,8 @@ def test_ast_logistic_and_random_forest(tmp_path, monkeypatch):
     assert (output / 'ast_random_forest' / 'metrics.json').exists()
 
 
-def test_transformer_direct_8class_training_without_pretrained_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize("loss", ["cross_entropy", "focal"])
+def test_transformer_direct_8class_training_without_pretrained_download(tmp_path, monkeypatch, loss):
     """Use fake HF models to exercise the real two-epoch Torch training loop."""
     import sys
     import types
@@ -207,13 +211,16 @@ def test_transformer_direct_8class_training_without_pretrained_download(tmp_path
     helpers = {'score': scores, 'plot_history': plot_history,
                'save_history': save_history, 'save_model_info': save_model_info}
     predictions = train_transformer('bert', groups, out,
-                                    {'epochs': 2, 'batch_size': 4, 'max_length': 16,
+                                    {'epochs': 2, 'batch_size': 4, 'max_length': 16, 'loss': loss,
                                      'pretrained': 'fake-test-model'}, 42, helpers)
     assert len(predictions) == 4
     assert len(list((out / 'checkpoints').glob('epoch_*.pt'))) == 2
     assert len(pd.read_csv(out / 'history.csv')) == 2
     assert (out / 'learning_curves.png').exists()
     info = json.loads((out / 'model_info.json').read_text())
+    assert info["loss"] == loss
+    if loss == "focal":
+        assert info["loss_config"]["gamma"] == 2.0
     assert info['trained_epochs'] == 2 and info['early_stopping'] is False
 
 

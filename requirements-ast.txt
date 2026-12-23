@@ -1,3 +1,4 @@
 -r requirements.txt
 tree-sitter>=0.25
 tree-sitter-language-pack>=1.9
+tree-sitter-cpp>=0.23

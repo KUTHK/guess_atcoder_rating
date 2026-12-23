@@ -3,6 +3,7 @@ seed: 42
 
 # CodeBERT only: each epoch saves checkpoints/epoch_XXX.pt.
 codebert:
+  loss: mse  # mae, or {name: huber, delta: 1.0} in standardized units
   pretrained: microsoft/codebert-base
   device: auto            # auto / cpu / cuda
   epochs: 3

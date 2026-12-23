@@ -70,7 +70,9 @@ def test_real_ast_nodes_not_raw_text():
     assert len(short.split()) == 2 and meta['node_limit_hit']
 
 
-def test_runner_same_ids_and_Cpp_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom", [False, True])
+def test_runner_same_ids_and_Cpp_only(tmp_path, monkeypatch, custom):
+    from src.common.studies import study_path
     import src.binary_rating as binary
     config_dir = tmp_path / 'configs'
     config_dir.mkdir()
@@ -111,19 +113,20 @@ def test_runner_same_ids_and_Cpp_only(tmp_path, monkeypatch):
         assert all('main' in text for text in texts.values())
         return np.array([.9, .1])
     monkeypatch.setattr(transformer, 'train_binary_transformer', stub)
-    destination = run(config=config, models=('bert_raw',), output_dir=tmp_path / 'results')
+    destination = run(config=config, models=('bert_raw',), output_dir=tmp_path / 'results' if custom else None)
     comparison = pd.read_csv(destination / 'comparison.csv')
     assert len(comparison) == 6  # 3 study train sizes × (majority + bert_raw)
     assert set(comparison.model) == {'majority', 'bert_raw'}
     for n in binary.SIZES:
-        pred = pd.read_csv(destination / f'n{n}' / 'bert_raw' / 'predictions.csv')
+        pred = pd.read_csv(study_path(destination, f"n{n}/bert_raw") / "predictions.csv")
         assert pred.sample_id.tolist() == ids['test']
-        assert (destination / f'n{n}' / 'majority' / 'confusion_matrix.png').exists()
+        assert (study_path(destination, f"n{n}/majority") / "confusion_matrix.png").exists()
     # All models complete; the same folder can be reused without refitting.
     assert run(config=config, models=('bert_raw',), output_dir=destination) == destination
 
 
-def test_binary_transformer_mock_model_two_logits(tmp_path, monkeypatch):
+@pytest.mark.parametrize("loss", ["cross_entropy", "focal"])
+def test_binary_transformer_mock_model_two_logits(tmp_path, monkeypatch, loss):
     import torch
     from torch import nn
     from src.models.binary_rating.transformer import train_binary_transformer
@@ -166,11 +169,14 @@ def test_binary_transformer_mock_model_two_logits(tmp_path, monkeypatch):
     out = tmp_path / 'model'
     out.mkdir()
     p = train_binary_transformer('codebert_raw', groups, texts, out,
-                                 {'epochs': 2, 'batch_size': 4, 'max_length': 16,
+                                 {'epochs': 2, 'batch_size': 4, 'max_length': 16, 'loss': loss,
                                   'class_weights': 'balanced'}, 42, draw_training)
     assert p.shape == (4,)
     assert np.all((p >= 0) & (p <= 1))
     info = json.loads((out / 'model_info.json').read_text())
+    assert info["loss"] == loss
+    if loss == "focal":
+        assert info["loss_config"]["gamma"] == 2.0
     assert info['trained_epochs'] == 2 and info['early_stopping'] is False
     assert len(pd.read_csv(out / 'history.csv')) == 2
     assert (out / 'best.pt').exists()

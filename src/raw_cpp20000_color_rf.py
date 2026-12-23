@@ -11,13 +11,14 @@ Run from skill_pipeline root:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import time
 
 import joblib
+from src.common.studies import study_dir, study_run
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -229,10 +230,8 @@ def run(*, config="configs/raw_cpp20000_color_rf.yaml", run_dir=None,
                 "feature_extractor": "TF-IDF + train-fit SVD + train-fit StandardScaler",
                 "rf_parameters": model_settings, "tfidf_parameters": cfg.get("tfidf", {}),
                 "classes": list(COLORS), "reference": reference}
-    folder = Path(output_dir).expanduser().resolve() if output_dir else (
-        project / "outputs" / "color_raw_rf_cpp20000" /
-        datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
-    if folder.exists() and any(folder.iterdir()):
+    folder = study_dir(project, "color_raw_rf_cpp20000", output_dir)
+    if output_dir and folder.exists() and any(folder.iterdir()):
         raise FileExistsError(f"Output folder is not empty: {folder}. Use a new --output-dir")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "run_info.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -242,37 +241,41 @@ def run(*, config="configs/raw_cpp20000_color_rf.yaml", run_dir=None,
     print("Fitting TF-IDF/SVD from raw C++ on Train only...", flush=True)
     xs, feature_objects = extract_features(groups, cfg)
     joblib.dump(feature_objects, folder / "raw_feature_pipeline.joblib")
-    model = RandomForestClassifier(**model_settings)
-    print(f"Training RandomForestClassifier on {len(xs['train'])} samples...", flush=True)
-    model.fit(xs["train"], labels["train"])
-    joblib.dump(model, folder / "random_forest.joblib")
-    baseline = DummyClassifier(strategy="most_frequent")
-    baseline.fit(xs["train"], labels["train"])
-    joblib.dump(baseline, folder / "majority_baseline.joblib")
-
-    metrics = {}
-    for split in ("valid", "test"):
-        metrics[split] = {}
-        for method, classifier in (("random_forest", model), ("majority", baseline)):
-            actual = labels[split]
-            pred = classifier.predict(xs[split]).astype(int)
-            detail = scores(actual, pred)
-            metrics[split][method] = detail
-            pred_dir = folder / split / method
-            pred_dir.mkdir(parents=True)
-            pd.DataFrame([{
-                "sample_id": r["sample_id"], "user_id": r["user_id"],
-                "rating": r["rating"], "actual_color": int(y),
-                "actual_color_name": COLORS[y], "predicted_color": int(p),
-                "predicted_color_name": COLORS[p], "correct": bool(y == p),
-            } for r, y, p in zip(groups[split], actual, pred)]).to_csv(
-                pred_dir / "predictions.csv", index=False, encoding="utf-8-sig")
-            (pred_dir / "metrics.json").write_text(
-                json.dumps(detail, ensure_ascii=False, indent=2), encoding="utf-8")
-            save_confusion(pred_dir, actual, pred,
-                           f"C++ raw code / {method} / {split} (Train=20k)")
-            print(f"  {split}/{method}: accuracy={detail['accuracy']:.4f}, "
-                  f"macro-F1(8)={detail['macro_f1_all8']:.4f}", flush=True)
+    metrics = {"valid": {}, "test": {}}
+    for method, classifier in (("random_forest", RandomForestClassifier(**model_settings)),
+                               ("majority", DummyClassifier(strategy="most_frequent"))):
+        baseline = method == "majority"
+        with study_run(folder, f"test/{method}", groups=groups, dataset_id=reference["dataset_id"],
+                       label=f"study_cpp_n{len(groups['train'])}", task="classification_8color",
+                       representation="none" if baseline else "tfidf_svd", model=method,
+                       cfg={} if baseline else model_settings, seed=seed,
+                       extra={"tfidf": cfg.get("tfidf", {})}) as dest:
+            classifier.fit(xs["train"], labels["train"])
+            filename = "majority_baseline.joblib" if baseline else "random_forest.joblib"
+            joblib.dump(classifier, (folder if output_dir else dest) / filename)
+            for split in ("valid", "test"):
+                actual = labels[split]
+                pred = classifier.predict(xs[split]).astype(int)
+                detail = scores(actual, pred)
+                metrics[split][method] = detail
+                if split == "test":
+                    pred_dir = dest
+                else:
+                    pred_dir = folder / split / method if output_dir else dest / split
+                    pred_dir.mkdir(parents=True)
+                pd.DataFrame([{
+                    "sample_id": r["sample_id"], "user_id": r["user_id"],
+                    "rating": r["rating"], "actual_color": int(y),
+                    "actual_color_name": COLORS[y], "predicted_color": int(p),
+                    "predicted_color_name": COLORS[p], "correct": bool(y == p),
+                } for r, y, p in zip(groups[split], actual, pred)]).to_csv(
+                    pred_dir / "predictions.csv", index=False, encoding="utf-8-sig")
+                (pred_dir / "metrics.json").write_text(
+                    json.dumps(detail, ensure_ascii=False, indent=2), encoding="utf-8")
+                save_confusion(pred_dir, actual, pred,
+                               f"C++ raw code / {method} / {split} (Train=20k)")
+                print(f"  {split}/{method}: accuracy={detail['accuracy']:.4f}, "
+                      f"macro-F1(8)={detail['macro_f1_all8']:.4f}", flush=True)
 
     summary = []
     for split in ("valid", "test"):

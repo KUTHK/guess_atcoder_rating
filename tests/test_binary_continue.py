@@ -194,3 +194,12 @@ def test_preflight_accepts_full_checkpoint_names(tmp_path):
     assert all(info["source_checkpoint"].name == "best.pt" for info in best.values())
     assert all(info["source_checkpoint"].name == "last.pt" for info in last.values())
     assert all("full state" in info["resume_kind"] for info in last.values())
+
+
+def test_continuation_checks_effective_loss(tmp_path):
+    source, meta = make_source(tmp_path)
+    meta["config"]["transformer"]["loss"] = "cross_entropy"
+    assert validate_continuation(source, meta, ("bert_raw",), choice="best", extra_epochs=1)
+    meta["config"]["transformer"]["loss"] = "focal"
+    with pytest.raises(ValueError, match="training configurations differ"):
+        validate_continuation(source, meta, ("bert_raw",), choice="best", extra_epochs=1)

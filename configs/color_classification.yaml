@@ -13,6 +13,7 @@ tfidf:
 
 # Fixed 25 epochs, no early stopping. Change batch_size to 4 if RTX2070 OOM.
 transformer:
+  # loss: cross_entropy  # or {name: focal, gamma: 2.0}
   batch_size: 8
   max_length: 256
   epochs: 10

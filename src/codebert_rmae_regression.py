@@ -8,12 +8,15 @@ by *Validation relative MAE to train-median baseline*.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import random
 import time
+
+from src.common.studies import selection_id
+from src.common.run_layout import make_run_dir, tracked_run
+from src.common.sample_filter import sample_fingerprints
 
 import matplotlib
 matplotlib.use('Agg')
@@ -366,16 +369,21 @@ def run(config='configs/codebert_cpp20000_rmae.yaml', run_dir=None, data_dir=Non
         print(f'  {s}: N={len(v)}, rating median={np.median(v):.1f}, mean={np.mean(v):.1f}, '
               f'gray<400={np.sum(v < 400)}', flush=True)
     print('EVALUATION: relative MAE = model MAE / Train-median baseline MAE')
-    print('TRAIN: RMAE loss = batch MAE / Train-median baseline MAE; 25 fixed epochs; best Validation RMAE', flush=True)
+    print(f"TRAIN: RMAE, {cfg['training']['epochs']} fixed epochs, best Validation RMAE", flush=True)
     if check_only:
         print('CHECK ONLY: no source code tokenization, no model training, no output files')
         return None
-    dest = Path(output_dir).expanduser().resolve() if output_dir else (
-        project / 'outputs' / 'codebert_cpp20000_rmae' /
-        datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-    if dest.exists() and any(dest.iterdir()):
-        raise FileExistsError(f'Output folder must be empty or new: {dest}')
-    dest.mkdir(parents=True, exist_ok=True)
+    layout = {}
+    if output_dir:
+        dest = Path(output_dir).expanduser().resolve()
+        if dest.exists() and any(dest.iterdir()):
+            raise FileExistsError(f'Output folder must be empty or new: {dest}')
+        dest.mkdir(parents=True, exist_ok=True)
+    else:
+        dest, layout = make_run_dir(
+            project / "outputs", dataset_id=selection_id(records, ref["dataset_id"]),
+            label=f"study_cpp_n{TRAIN_SIZE}", experiment={"model": "codebert", "representation": "raw"},
+            cfg=cfg["training"], fixed_loss="rmae")
     metadata = {'input': 'C++ raw source', 'task': 'continuous AtCoder Rating regression',
                 'reference': ref['run_dir'], 'dataset_id': ref['dataset_id'],
                 'manifest': str(ref['manifest']), 'selection': str(ref['selection']),
@@ -383,17 +391,17 @@ def run(config='configs/codebert_cpp20000_rmae.yaml', run_dir=None, data_dir=Non
                                          for s in SPLITS},
                 'counts': {s: len(ref['ids'][s]) for s in SPLITS},
                 'config': cfg, 'training_status': 'started'}
-    (dest / 'run_info.json').write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding='utf-8')
-    try:
-        meta = train(ref, records, cfg, dest)
-        metadata['training_status'] = 'completed'
-        metadata['test_metrics'] = meta['test_metrics']
-        (dest / 'run_info.json').write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding='utf-8')
-    except Exception as exc:
-        metadata['training_status'] = 'failed'
-        metadata['error'] = f'{type(exc).__name__}: {exc}'
-        (dest / 'run_info.json').write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding='utf-8')
-        raise
+    metadata.update(layout, experiment="codebert_cpp20000_rmae",
+                    sample_fingerprints=sample_fingerprints(records), samples=metadata["counts"],
+                    training_config=cfg["training"], training_seed=cfg.get("seed", 42))
+    with tracked_run(None if output_dir else project / "outputs", dest, metadata, cfg):
+        try:
+            meta = train(ref, records, cfg, dest)
+            metadata["test_metrics"] = meta["test_metrics"]
+            metadata["training_status"] = "completed"
+        except BaseException:
+            metadata["training_status"] = "failed"
+            raise
     print(f'RESULTS: {dest}', flush=True)
     return dest
 
